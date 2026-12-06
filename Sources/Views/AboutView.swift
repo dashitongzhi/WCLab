@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 huamidev
+import SwiftUI
+
+struct AboutView: View {
+    @EnvironmentObject private var store: WCLabStore
+    @State private var showsGroupSheet = false
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 10) {
+                    BrandMark(size: 40)
+                    Text("WCLab")
+                        .font(.headline)
+                }
+                .padding(.vertical, 2)
+
+                GitHubRow(title: "WCLab", url: "https://github.com/huami1314/WCLab")
+            }
+
+            Section {
+                NavigationLink {
+                    CompatibilityView()
+                } label: {
+                    row("兼容系统", value: VersionInfo.range)
+                }
+            }
+
+            Section("环境信息") {
+                Button {
+                    showsGroupSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        row("App Group", value: store.appGroupName)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .foregroundStyle(Color(uiColor: .label))
+                    .contentShape(Rectangle())
+                }
+                row("微信容器", value: store.containerPath.map { ($0 as NSString).lastPathComponent } ?? "未定位")
+            }
+
+            Section {
+                NavigationLink {
+                    CreditsView()
+                } label: {
+                    Label("鸣谢与许可", systemImage: "text.book.closed")
+                }
+            } footer: {
+                aboutFooter.padding(.top, 8)
+            }
+        }
+        .listSectionSpacing(16)
+        .navigationTitle("关于")
+        .sheet(isPresented: $showsGroupSheet) {
+            NavigationStack { SandboxSettingsView() }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// 单行行的标题 + 值：标题永不换行，值放不下就从中间截断。
+    private func row(_ title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            Text(value)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private var aboutFooter: some View {
+        let year = Calendar.current.component(.year, from: .now)
+        return VStack(spacing: 5) {
+            Text("Version: \(store.appVersion) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"))")
+                .foregroundStyle(.secondary)
+            Text("Developed by huamidev")
+                .foregroundStyle(.secondary.opacity(0.7))
+            Text("© \(String(year)) huamidev. All rights reserved.")
+                .foregroundStyle(.secondary.opacity(0.5))
+        }
+        .font(.caption)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - 品牌图标
+
+struct BrandMark: View {
+    var size: CGFloat = 44
+
+    var body: some View {
+        Image("AppIconMark")
+            .resizable()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - GitHub 链接行
+
+struct GitHubRow: View {
+    let title: String
+    let url: String
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            if let link = URL(string: url) { openURL(link) }
+        } label: {
+            HStack(spacing: 12) {
+                Image("GitHubMark")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(Color(uiColor: .label))
+                Text(title)
+                    .foregroundStyle(.tint)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 兼容系统
+
+enum VersionInfo {
+    static let range = "iOS 27.3 beta 1 及以下"
+}
+
+struct CompatibilityView: View {
+    var body: some View {
+        List {
+            Section("worse_query") {
+                Text(VersionInfo.range)
+                    .font(.headline)
+                LabeledContent("iOS 26.x", value: "需要 alt flags")
+                Text("不同系统版本的 App Group 容器与沙盒策略不同，扩展能否签发以「App Group → 运行沙盒自检」的实际结果为准。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Link("查看 upstream 兼容性", destination: URL(string: "https://github.com/forcequitOS/worse_query")!)
+            }
+        }
+        .navigationTitle("兼容系统")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 鸣谢与许可
+
+struct CreditsView: View {
+    var body: some View {
+        List {
+            Section("许可") {
+                NavigationLink {
+                    LicenseTextView(title: "GNU GPL v3", resource: "WCLab-GPL-3.0")
+                } label: {
+                    Text("GNU GPL v3")
+                }
+            }
+
+            Section("鸣谢") {
+                credit("WCDuoGlass", author: "PIE-xu", url: "https://github.com/PIE-xu/WCDuoGlass")
+                credit("worse_query", author: "forcequitOS · Taj C", url: "https://github.com/forcequitOS/worse_query")
+                credit("WCABTestConfig", author: "huami1314", url: "https://github.com/huami1314/WCABTestConfig")
+            }
+        }
+        .navigationTitle("鸣谢与许可")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func credit(_ project: String, author: String, url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            LabeledContent {
+                Text(author)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            } label: {
+                Text(project)
+                    .foregroundStyle(.primary)
+            }
+        }
+    }
+}
+
+struct LicenseTextView: View {
+    let title: String
+    let resource: String
+
+    private var paragraphs: [String] {
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return ["许可全文未打进包里。完整文本见 https://github.com/huami1314/WCLab 的 LICENSE 文件。"]
+        }
+        return text
+            .components(separatedBy: "\n\n")
+            .map { paragraph in
+                paragraph.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                    Text(paragraph)
+                        .font(.footnote)
+                        .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

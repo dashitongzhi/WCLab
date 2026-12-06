@@ -1,0 +1,89 @@
+<p align="center">
+  <img src="Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="WCLab" width="112" height="112">
+</p>
+
+<h1 align="center">WCLab</h1>
+
+[![Version](https://img.shields.io/badge/version-1.0.0-07C160)](https://github.com/huami1314/WCLab/releases/latest)
+[![Platform](https://img.shields.io/badge/iOS-26%20%7C%2027-black?logo=apple)](#兼容性)
+[![SwiftUI](https://img.shields.io/badge/Swift-SwiftUI-orange?logo=swift)](https://github.com/huami1314/WCLab)
+[![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
+
+微信实验室：在 iPhone 上直接开关微信的灰度实验。不注入、不重签微信，也不需要越狱，改的是微信本地的实验缓存。由 [huami1314](https://github.com/huami1314) 开发。
+
+## 功能
+
+| 分类 | 说明 |
+| --- | --- |
+| 精选实验 | 液态玻璃、首页右上角搜索、双击未读、半屏相册、图片堆叠、朋友圈个人页改版等，按分类开关 |
+| 远程清单 | 分类和功能来自 [WCABTestConfig](https://github.com/huami1314/WCABTestConfig/releases/tag/wclab) 的 `WCLabFeatures.json`，启动时自动同步，没网时用 App 内置的默认清单 |
+| 灰度配置 | 导入 WCCC 加密配置、Base64 或明文 JSON，支持从其它 App 分享进来；导出当前配置；批量写入时可以单独排除某些功能 |
+| 键值 | 查看当前账号的全部实验键值，搜索、新增、修改、还原 |
+| 备份 | 每次写入前自动备份，最多保留 15 份；手动备份、还原、清空 |
+| 热更新 | 查看微信热更新版本，备份、恢复、清空 |
+| 多开与多账号 | 分身各自一个容器，可以切换；多账号时可以一次写入全部账号，也可以只改一个 |
+
+一个功能可能要同时改好几个键，开关时整组写入、整组还原。关掉开关会恢复成第一次修改前的原始状态，原本没有的键会被删除。
+
+写入前请先彻底退出微信，写完再启动。微信启动后可能把内存里的实验表写回去，覆盖这次的修改，所以默认开启“写入后锁定缓存”。确认功能生效后可以解锁，让微信恢复正常同步。
+
+## 兼容性
+
+支持 **iOS 27.3 beta 1 及以下**，iOS 26.x 需要 alt flags。基于 [worse_query](https://github.com/forcequitOS/worse_query)，能否访问微信容器以“关于 → App Group → 运行沙盒自检”的结果为准。
+
+签名所用的证书和描述文件必须提供至少一个可用的 App Group。App 运行时读取实际签名里的 Group，内置 `group.com.huami.wclab` 和 `group.com.huami.gestultx` 两个候选，签名工具改写了 Group 时可以在“关于 → App Group”里手动指定。发布的 IPA 用 ad-hoc 签名嵌入这些 entitlements，方便 SideStore、AltStore 重签时识别。
+
+如果签名时提示描述文件不允许某个 Group，把 `WCLab.entitlements` 里对应的那行删掉即可。
+
+## 下载
+
+在 [Releases](https://github.com/huami1314/WCLab/releases/latest) 下载 IPA，也可以在 [Actions](https://github.com/huami1314/WCLab/actions) 里下载最新提交的构建。
+
+## 远程清单格式
+
+```json
+{
+  "timestamp": 1796546374,
+  "categories": [
+    { "id": "moments", "title": "朋友圈", "symbol": "camera.aperture" }
+  ],
+  "features": [
+    {
+      "id": "moments_flutter_user_page",
+      "title": "朋友圈个人页改版",
+      "desc": "新版 Flutter 个人页：年/月/日分栏与相册入口",
+      "category": "moments",
+      "keys": [
+        { "key": "clicfg_moments_flutter_user_page", "value": "1" },
+        { "key": "clicfg_moments_jump_to_self_page", "value": "1" }
+      ]
+    }
+  ]
+}
+```
+
+`symbol` 是 SF Symbols 名称。`category` 填分类的 `id`，没填或找不到时归到最后一个分类。远程同步只写清单里列出的键，不会动其它实验。内置的默认清单在 [Sources/Resources/WCLabFeatures.json](Sources/Resources/WCLabFeatures.json)。
+
+## 构建
+
+需要 Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+
+```sh
+.github/scripts/build-ipa.sh
+```
+
+产物在 `build/WCLab_<版本>.ipa`。build 号取 UTC+8 时间的月日时分。
+
+## 鸣谢
+
+- [forcequitOS / Taj C — worse_query](https://github.com/forcequitOS/worse_query)
+- [PIE-xu — WCDuoGlass](https://github.com/PIE-xu/WCDuoGlass)
+- [huami1314 — WCABTestConfig](https://github.com/huami1314/WCABTestConfig)
+
+## 免责声明
+
+本项目仅供学习交流。修改前请备份数据，修改微信实验缓存可能导致微信功能异常，使用者须自行承担风险。
+
+## 许可证
+
+[GNU GPL v3](LICENSE) · Copyright © 2026 huamidev。
