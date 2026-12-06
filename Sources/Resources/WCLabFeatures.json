@@ -1,5 +1,5 @@
 {
-  "timestamp": 1796546711,
+  "timestamp": 1796548863,
   "categories": [
     {
       "id": "visual",
@@ -119,6 +119,42 @@
         },
         {
           "key": "clicfg_moments_jump_to_self_page",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "moments_like_easter_egg",
+      "title": "朋友圈点赞彩蛋",
+      "desc": "浏览朋友圈、自己发的动态被点赞、个人相册页显示点赞彩蛋。",
+      "category": "moments",
+      "keys": [
+        {
+          "key": "clicfg_moments_like_easter_egg_browse_enabled_2026",
+          "value": "1"
+        },
+        {
+          "key": "clicfg_moments_like_easter_egg_post_enabled_2026",
+          "value": "1"
+        },
+        {
+          "key": "clicfg_moments_like_easter_egg_album_enabled_2026",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "moments_like_easter_egg_confetti",
+      "title": "点赞彩蛋撒花",
+      "desc": "点赞彩蛋带撒花效果，不受活动时间限制。需同时开启「朋友圈点赞彩蛋」。",
+      "category": "moments",
+      "keys": [
+        {
+          "key": "clicfg_moments_like_easter_egg_confetti_enabled_2026",
+          "value": "1"
+        },
+        {
+          "key": "clicfg_moments_like_easter_egg_confetti_ignore_active_time_2026",
           "value": "1"
         }
       ]
