@@ -52,7 +52,7 @@ NSString *WCAppGroupDiagnostics(void);
 @property (nonatomic, copy) NSString *containerPath;
 @end
 
-/// 从 LaunchServices 数据库列出所有微信（含多开），按安装包是不是 WeChat 认，不看 Bundle ID。
+/// 列出所有微信（含多开）：LaunchServices 列举 → SpringBoardServices → LaunchServices 数据库，逐级兜底；按安装包认，不看 Bundle ID。
 NSArray<WCWeChatApp *> *WCWeChatApps(void);
 
 /// 当前选中的微信容器（多开时用于固定操作对象）。

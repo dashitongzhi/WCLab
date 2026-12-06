@@ -16,6 +16,7 @@
 #import "worse_query.h"
 
 #include <dlfcn.h>
+#include <objc/message.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
@@ -688,23 +689,104 @@ NSString *WCPreferredContainer(void) {
     return WCPreferredContainerPath;
 }
 
-/// 只从 LaunchServices 数据库认微信：安装目录是 WeChat.app 或 CFBundleName 是 WeChat。
-/// 不按 Bundle ID 认，改了 ID 的多开也能认出来；微信输入法、企业微信、WCLab 自己都不会混进来。
+static NSString *WCProxyString(id proxy, NSString *selectorName) {
+    SEL sel = NSSelectorFromString(selectorName);
+    if (!proxy || ![proxy respondsToSelector:sel]) return nil;
+    id value = ((id (*)(id, SEL))objc_msgSend)(proxy, sel);
+    if ([value isKindOfClass:NSURL.class]) return ((NSURL *)value).path;
+    if ([value isKindOfClass:NSString.class]) return value;
+    return nil;
+}
+
+static NSString *WCNormalizedPath(NSString *path) {
+    return [path hasPrefix:@"/var/"] ? [@"/private" stringByAppendingString:path] : path;
+}
+
+/// 按安装包认微信：目录是 WeChat.app 或可执行文件叫 WeChat。不看 Bundle ID 和名字，
+/// 改了 ID 的多开也认得出，微信输入法、企业微信、WCLab 自己不会混进来。
+static BOOL WCIsWeChatPackage(NSString *bundlePath, NSString *executable) {
+    return [bundlePath.lastPathComponent isEqualToString:@"WeChat.app"] || [executable isEqualToString:@"WeChat"];
+}
+
+/// 数据容器或安装包有一个已经不存在，就当已删除（数据库和 proxy 都可能还留着记录）。
+static BOOL WCPathGone(NSString *path) {
+    struct stat info;
+    return path.length && lstat(path.fileSystemRepresentation, &info) != 0 && errno == ENOENT;
+}
+
+/// 依次用 LaunchServices 列举、SpringBoardServices 取 Bundle ID、直接读 LaunchServices 数据库找微信，
+/// 前一种拿不到才用下一种（不同签名下能用的接口不一样）。
 NSArray<WCWeChatApp *> *WCWeChatApps(void) {
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY | RTLD_LOCAL);
     NSMutableArray<WCWeChatApp *> *result = [NSMutableArray array];
-    NSArray<WCLSApp *> *apps = WCLaunchServicesApps();
-    for (WCLSApp *app in apps) {
-        BOOL isWeChat = [app.bundlePath.lastPathComponent isEqualToString:@"WeChat.app"] ||
-                        [app.bundleName isEqualToString:@"WeChat"];
-        if (!isWeChat) continue;
-        WCWeChatApp *item = [WCWeChatApp new];
-        item.bundleID = app.bundleID;
-        item.displayName = app.name;
-        item.containerPath = app.container;
-        [result addObject:item];
-        WCSandboxLog(@"微信 %@（%@）→ %@", app.bundleID, app.bundlePath.lastPathComponent ?: app.bundleName ?: @"?", app.container.lastPathComponent);
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+
+    BOOL (^add)(NSString *, NSString *, NSString *, NSString *, NSString *) =
+        ^BOOL(NSString *bundleID, NSString *name, NSString *container, NSString *bundlePath, NSString *executable) {
+        container = WCNormalizedPath(container);
+        bundlePath = WCNormalizedPath(bundlePath);
+        if (!bundleID.length || !container.length || [seen containsObject:container]) return NO;
+        if (!WCIsWeChatPackage(bundlePath, executable)) return NO;
+        if (WCPathGone(container) || WCPathGone(bundlePath)) return NO;
+        [seen addObject:container];
+        WCWeChatApp *app = [WCWeChatApp new];
+        app.bundleID = bundleID;
+        app.displayName = name ?: bundleID;
+        app.containerPath = container;
+        [result addObject:app];
+        WCSandboxLog(@"微信 %@ → %@", bundleID, container.lastPathComponent);
+        return YES;
+    };
+    BOOL (^addProxy)(id) = ^BOOL(id proxy) {
+        return add(WCProxyString(proxy, @"bundleIdentifier") ?: WCProxyString(proxy, @"applicationIdentifier"),
+                   WCProxyString(proxy, @"localizedName"),
+                   WCProxyString(proxy, @"dataContainerURL"),
+                   WCProxyString(proxy, @"bundleURL"),
+                   WCProxyString(proxy, @"bundleExecutable"));
+    };
+
+    // 1. LaunchServices 列出全部已装 App。
+    NSArray *proxies = nil;
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    id workspace = workspaceClass ? ((id (*)(id, SEL))objc_msgSend)(workspaceClass, NSSelectorFromString(@"defaultWorkspace")) : nil;
+    for (NSString *name in @[@"allInstalledApplications", @"allApplications"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (workspace && [workspace respondsToSelector:sel]) {
+            proxies = ((id (*)(id, SEL))objc_msgSend)(workspace, sel);
+            if (proxies.count > 1) break;
+        }
     }
-    WCSandboxLog(@"LaunchServices 数据库：%lu 个 App，其中微信 %lu 个", (unsigned long)apps.count, (unsigned long)result.count);
+    if (proxies.count > 1) {
+        for (id proxy in proxies) addProxy(proxy);
+    }
+    WCSandboxLog(@"LaunchServices 列出 %lu 个 App，其中微信 %lu 个", (unsigned long)proxies.count, (unsigned long)result.count);
+
+    // 2. 列不出来时用 SpringBoardServices 拿桌面上所有 Bundle ID，再逐个要 proxy。删掉的 App 不在桌面上。
+    if (proxies.count <= 1) {
+        void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY | RTLD_LOCAL);
+        CFArrayRef (*copyIDs)(BOOL, BOOL) = sbs ? (CFArrayRef (*)(BOOL, BOOL))dlsym(sbs, "SBSCopyApplicationDisplayIdentifiers") : NULL;
+        NSArray *identifiers = copyIDs ? CFBridgingRelease(copyIDs(NO, NO)) : nil;
+        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+        SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        NSUInteger before = result.count;
+        if ([identifiers isKindOfClass:NSArray.class] && proxyClass && [proxyClass respondsToSelector:sel]) {
+            for (NSString *identifier in identifiers) {
+                if (![identifier isKindOfClass:NSString.class]) continue;
+                addProxy(((id (*)(id, SEL, NSString *))objc_msgSend)(proxyClass, sel, identifier));
+            }
+        }
+        WCSandboxLog(@"SpringBoardServices 列出 %lu 个 Bundle ID，其中微信 %lu 个",
+                     (unsigned long)([identifiers isKindOfClass:NSArray.class] ? identifiers.count : 0),
+                     (unsigned long)(result.count - before));
+    }
+
+    // 3. 前两种都拿不到时，直接读 LaunchServices 数据库（GestaltX 的做法）。
+    if (!result.count) {
+        NSArray<WCLSApp *> *database = WCLaunchServicesApps();
+        for (WCLSApp *app in database) add(app.bundleID, app.name, app.container, app.bundlePath, app.bundleName);
+        WCSandboxLog(@"LaunchServices 数据库：%lu 个 App，其中微信 %lu 个", (unsigned long)database.count, (unsigned long)result.count);
+    }
+
     [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
         return [a.bundleID compare:b.bundleID];
     }];
