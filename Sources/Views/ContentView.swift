@@ -187,7 +187,7 @@ struct ContentView: View {
             } header: {
                 Text("动态配置")
             } footer: {
-                Text("改的是微信的 dynacfg.xml，服务端下发新配置时会被覆盖，开着写入后锁定能挡住。")
+                Text("调整首页右上角加号菜单的顺序和显示项。")
             }
 
             Section("精选实验") {
