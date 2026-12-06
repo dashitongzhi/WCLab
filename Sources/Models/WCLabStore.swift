@@ -499,6 +499,7 @@ final class WCLabStore: ObservableObject {
 
     private nonisolated func callKitOriginalKey(_ dir: String) -> String { "wclab.callkit.orig.\(dir)" }
     private nonisolated static let absentMarker = "__absent__"
+    private nonisolated static let noFileMarker = "__nofile__"
 
     /// 打开：两个文件都写成 0；关闭：按第一次打开前记下的原值还原。
     func setCallKit(enabled: Bool) {
@@ -515,7 +516,7 @@ final class WCLabStore: ObservableObject {
                 if enabled {
                     if UserDefaults.standard.dictionary(forKey: key) == nil, let state = WCLabCallKit.state(forExptDirectory: dir) {
                         UserDefaults.standard.set([
-                            "xml": state.xmlValue ?? Self.absentMarker,
+                            "xml": state.xmlExists ? (state.xmlValue ?? Self.absentMarker) : Self.noFileMarker,
                             "split": state.splitValue ?? Self.absentMarker,
                         ], forKey: key)
                     }
@@ -525,8 +526,13 @@ final class WCLabStore: ObservableObject {
                     let xml = original?["xml"].flatMap { $0 == Self.absentMarker ? nil : $0 }
                     let split = original?["split"].flatMap { $0 == Self.absentMarker ? nil : $0 }
                     // 没有记录时按微信默认的 1（关）写回。
-                    ok = WCLabCallKit.writeXmlValue(original == nil ? "1" : xml, splitValue: original == nil ? nil : split,
+                    ok = WCLabCallKit.writeXmlValue(original == nil ? "1" : (xml == Self.noFileMarker ? nil : xml),
+                                                    splitValue: original == nil ? nil : split,
                                                     forExptDirectory: dir, lock: false, error: &error)
+                    // 原本没有 dynacfg.xml 就删掉 WCLab 新建的那个。
+                    if ok, xml == Self.noFileMarker {
+                        ok = WCLabCallKit.removeXml(forExptDirectory: dir, error: &error)
+                    }
                     if ok { UserDefaults.standard.removeObject(forKey: key) }
                 }
                 if ok { succeeded += 1 } else if failure == nil { failure = error as String? }

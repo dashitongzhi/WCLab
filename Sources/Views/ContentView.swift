@@ -182,9 +182,9 @@ struct ContentView: View {
                     get: { store.callKitState?.enabled ?? false },
                     set: { store.setCallKit(enabled: $0) }
                 ))
-                .disabled(!store.sandboxReady || store.isBusy || store.callKitState?.xmlExists != true)
+                .disabled(!store.sandboxReady || store.isBusy || store.callKitState == nil)
                 if let state = store.callKitState {
-                    LabeledContent("dynacfg.xml", value: state.xmlExists ? (state.xmlValue ?? "无此项") : "文件不存在")
+                    LabeledContent("dynacfg.xml", value: state.xmlExists ? (state.xmlValue ?? "无此项") : "没有，打开时新建")
                     LabeledContent("DynaCfg_split", value: state.splitExists ? (state.splitValue ?? "无此项") : "文件不存在")
                 }
             } header: {

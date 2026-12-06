@@ -117,6 +117,19 @@ static void WCSetPathLocked(NSString *path, BOOL locked) {
 
 #pragma mark -
 
++ (BOOL)removeXmlForExptDirectory:(NSString *)exptDir error:(NSString **)outError {
+    NSString *dir = [self cacheDirectoryForExptDirectory:exptDir];
+    if (!dir) return YES;
+    NSString *path = [dir stringByAppendingPathComponent:@"dynacfg.xml"];
+    int64_t token = WCGrantAccess(dir, nil);
+    WCSetPathLocked(path, NO);
+    BOOL ok = unlink(path.fileSystemRepresentation) == 0 || errno == ENOENT;
+    int err = errno;
+    if (token >= 0) WCReleaseAccess(token);
+    if (!ok && outError) *outError = [NSString stringWithFormat:@"删除 dynacfg.xml 失败 errno=%d", err];
+    return ok;
+}
+
 + (WCLabCallKitState *)stateForExptDirectory:(NSString *)exptDir {
     NSString *dir = [self cacheDirectoryForExptDirectory:exptDir];
     if (!dir) return nil;
@@ -151,11 +164,6 @@ static void WCSetPathLocked(NSString *path, BOOL locked) {
         if (outError) *outError = @"找不到账号的缓存目录";
         return NO;
     }
-    if (!state.xmlExists) {
-        if (outError) *outError = @"没有 dynacfg.xml，先打开一次微信等它拉到动态配置";
-        return NO;
-    }
-
     NSString *dir = state.xmlPath.stringByDeletingLastPathComponent;
     int64_t token = WCGrantAccess(dir, nil);
     WCSetPathLocked(state.xmlPath, NO);
@@ -163,14 +171,21 @@ static void WCSetPathLocked(NSString *path, BOOL locked) {
     if (token >= 0) WCReleaseAccess(token);
 
     NSString *diag = nil;
-    NSData *xmlData = [WCExptStore readFile:state.xmlPath diagnostic:&diag];
-    NSString *xml = xmlData ? [[NSString alloc] initWithData:xmlData encoding:NSUTF8StringEncoding] : nil;
+    NSString *xml = nil;
+    if (state.xmlExists) {
+        NSData *xmlData = [WCExptStore readFile:state.xmlPath diagnostic:&diag];
+        xml = xmlData ? [[NSString alloc] initWithData:xmlData encoding:NSUTF8StringEncoding] : nil;
+    } else {
+        // 没收到过服务端动态配置时没有这个文件，新建一个只含这一项的；微信启动时会读它。
+        if (!xmlValue) return YES;
+        xml = @"<sysmsg><dynacfg></dynacfg></sysmsg>";
+    }
     NSString *newXml = xml ? WCXmlSettingValue(xml, xmlValue) : nil;
     if (!newXml) {
         if (outError) *outError = xml ? @"dynacfg.xml 里没有 </dynacfg>，格式不认识" : (diag ?: @"读不了 dynacfg.xml");
         return NO;
     }
-    if (![newXml isEqualToString:xml] &&
+    if ((!state.xmlExists || ![newXml isEqualToString:xml]) &&
         ![WCExptStore writeData:[newXml dataUsingEncoding:NSUTF8StringEncoding] toPath:state.xmlPath diagnostic:&diag]) {
         if (outError) *outError = [NSString stringWithFormat:@"写 dynacfg.xml 失败：%@", diag ?: @"未知"];
         return NO;

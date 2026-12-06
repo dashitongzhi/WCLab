@@ -35,7 +35,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (nullable WCLabCallKitState *)stateForExptDirectory:(NSString *)exptDir;
 
+/// 删掉 dynacfg.xml（还原“原本没有这个文件”）。
++ (BOOL)removeXmlForExptDirectory:(NSString *)exptDir error:(NSString * _Nullable * _Nullable)outError;
+
 /// 两个文件里都写入 value；value 为 nil 表示删掉这个键（还原“原本没有”）。
+/// dynacfg.xml 不存在时会新建一个只含这一项的文件。
 /// xmlValue / splitValue 分开传，便于各自还原成原值。
 + (BOOL)writeXmlValue:(nullable NSString *)xmlValue
            splitValue:(nullable NSString *)splitValue
