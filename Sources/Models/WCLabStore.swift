@@ -521,13 +521,22 @@ final class WCLabStore: ObservableObject {
         }
     }
 
+    /// 上一次写入还没完成时到来的顺序，写完后接着写最新的这一个。
+    private var pendingTopMenuOrder: [String]?
+
     /// 按 order 写入首页加号菜单：显示的项 order 依次为 100、200…，不显示的项删掉配置。
     /// 第一次写之前记下所有 TopRightMenu 开头的原值，用来还原。
     func saveTopMenu(order: [String]) {
         let dirs = targetDirectories
-        guard !dirs.isEmpty, !order.isEmpty, !isBusy else { return }
+        guard !dirs.isEmpty, !order.isEmpty else { return }
+        if isBusy { pendingTopMenuOrder = order; return }
         let shouldLock = lockAfterWrite
-        runTask {
+        runTask(then: {
+            if let next = self.pendingTopMenuOrder {
+                self.pendingTopMenuOrder = nil
+                self.saveTopMenu(order: next)
+            }
+        }) {
             var succeeded = 0
             var failure: String?
             for dir in dirs {
@@ -562,10 +571,10 @@ final class WCLabStore: ObservableObject {
     }
 
     /// 还原成第一次修改前的 TopRightMenu 配置。
-    func restoreTopMenu() {
+    func restoreTopMenu(then done: @escaping () -> Void) {
         let dirs = targetDirectories
         guard !dirs.isEmpty, !isBusy else { return }
-        runTask {
+        runTask(then: done) {
             var succeeded = 0
             var failure: String?
             for dir in dirs {
@@ -1188,7 +1197,7 @@ final class WCLabStore: ObservableObject {
 
     // MARK: - 通用工具
 
-    private func runTask(showsActivity: Bool = false, _ work: @escaping () async -> Void) {
+    private func runTask(showsActivity: Bool = false, then done: (() -> Void)? = nil, _ work: @escaping () async -> Void) {
         guard !isBusy else { return }
         isBusy = true
         if showsActivity { self.showsActivity = true }
@@ -1197,6 +1206,7 @@ final class WCLabStore: ObservableObject {
             await MainActor.run {
                 self.isBusy = false
                 self.showsActivity = false
+                done?()
             }
         }
     }

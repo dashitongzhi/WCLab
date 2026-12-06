@@ -298,12 +298,11 @@ struct ContentView: View {
 struct TopMenuOrderView: View {
     @EnvironmentObject private var store: WCLabStore
     @State private var shown: [String] = []
+    @State private var loaded = false
 
     private var hidden: [TopMenuEntry] {
         TopMenuEntry.all.filter { !shown.contains($0.id) }
     }
-
-    private var changed: Bool { shown != store.topMenuOrder }
 
     var body: some View {
         List {
@@ -313,15 +312,19 @@ struct TopMenuOrderView: View {
                         row(entry)
                     }
                 }
-                .onMove { shown.move(fromOffsets: $0, toOffset: $1) }
+                .onMove { from, to in
+                    shown.move(fromOffsets: from, toOffset: to)
+                    store.saveTopMenu(order: shown)
+                }
                 .onDelete { offsets in
                     guard shown.count > offsets.count else { return }
                     shown.remove(atOffsets: offsets)
+                    store.saveTopMenu(order: shown)
                 }
             } header: {
                 Text("显示")
             } footer: {
-                Text("拖动调整顺序，点减号移到下面，至少留一项。")
+                Text("拖动调整顺序，点减号移到下面，至少留一项。重新打开微信生效。")
             }
 
             if !hidden.isEmpty {
@@ -329,6 +332,7 @@ struct TopMenuOrderView: View {
                     ForEach(hidden) { entry in
                         Button {
                             shown.append(entry.id)
+                            store.saveTopMenu(order: shown)
                         } label: {
                             HStack {
                                 row(entry)
@@ -341,28 +345,21 @@ struct TopMenuOrderView: View {
                     }
                 }
             }
-
-            Section {
-                Button("写入") { store.saveTopMenu(order: shown) }
-                    .disabled(!changed || store.isBusy)
-                if store.topMenuModified {
-                    Button("还原", role: .destructive) { store.restoreTopMenu() }
-                        .disabled(store.isBusy)
-                }
-            } footer: {
-                Text("写入前先彻底退出微信，重新打开后生效。\n收付款在部分账号会被微信自动补到最后。")
-            }
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("加号菜单")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if store.showsActivity { ProgressView() }
+                Button("还原默认") {
+                    store.restoreTopMenu { shown = store.topMenuOrder }
+                }
+                .disabled(!store.topMenuModified || store.isBusy)
             }
         }
-        // 进来时和写入、还原后都按微信当前的配置刷新。
-        .task(id: store.topMenuOrder) {
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
             shown = store.topMenuOrder
         }
     }
