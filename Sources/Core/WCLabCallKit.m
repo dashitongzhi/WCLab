@@ -25,13 +25,11 @@ static NSString *const kCallKitKey = @"VoipUseCallKitSwitch";
 
 @implementation WCLabCallKit
 
+/// 微信的 +[CUtility GetLibraryCachePath] 返回的是 Library/WechatPrivate，不是 Library/Caches，
+/// 所以动态配置和 mmexpt 在同一个账号目录下。
 + (NSString *)cacheDirectoryForExptDirectory:(NSString *)exptDir {
-    NSRange range = [exptDir rangeOfString:@"^.*/Data/Application/[0-9A-Fa-f-]{36}" options:NSRegularExpressionSearch];
-    if (range.location == NSNotFound) return nil;
-    NSString *container = [exptDir substringWithRange:range];
-    NSString *md5 = exptDir.stringByDeletingLastPathComponent.lastPathComponent;
-    if (md5.length < 16) return nil;
-    return [[container stringByAppendingPathComponent:@"Library/Caches"] stringByAppendingPathComponent:md5];
+    NSString *dir = exptDir.stringByDeletingLastPathComponent;
+    return dir.lastPathComponent.length >= 16 ? dir : nil;
 }
 
 #pragma mark - xml

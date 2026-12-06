@@ -6,8 +6,9 @@
 //
 //  微信判断能否用 CallKit（+[VoIPPushKitNotifyService isCallkitAvailable]）时，要求动态配置里
 //  VoipUseCallKitSwitch == 0，没下发按 1（关）处理。动态配置存在
-//    Library/Caches/<账号md5>/dynacfg.xml            <sysmsg><dynacfg><Item key="…">值</Item>…</dynacfg></sysmsg>
-//    Library/Caches/<账号md5>/DynaCfg_split.archive  NSKeyedArchiver 归档的字典，加载时覆盖在 xml 上
+//    <账号目录>/dynacfg.xml            <sysmsg><dynacfg><Item key="…">值</Item>…</dynacfg></sysmsg>
+//    <账号目录>/DynaCfg_split.archive  NSKeyedArchiver 归档的字典，加载时覆盖在 xml 上
+//  账号目录就是 mmexpt 的上一级（新版在 Library/WechatPrivate/<md5>）。
 //
 
 #import <Foundation/Foundation.h>
@@ -29,7 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface WCLabCallKit : NSObject
 
-/// 由账号的 mmexpt 目录推出 Library/Caches/<账号md5>。
+/// 由账号的 mmexpt 目录推出动态配置所在的账号目录。
 + (nullable NSString *)cacheDirectoryForExptDirectory:(NSString *)exptDir;
 
 + (nullable WCLabCallKitState *)stateForExptDirectory:(NSString *)exptDir;
