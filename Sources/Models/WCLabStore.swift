@@ -497,22 +497,12 @@ final class WCLabStore: ObservableObject {
 
     // MARK: - 动态配置
 
-    private nonisolated static let absentMarker = "__absent__"
-    private nonisolated static let noFileMarker = "__nofile__"
-    private nonisolated static let callKitKey = "VoipUseCallKitSwitch"
-    private nonisolated func callKitOriginalKey(_ dir: String) -> String { "wclab.callkit.orig.\(dir)" }
     private nonisolated func topMenuOriginalKey(_ dir: String) -> String { "wclab.topmenu.orig.\(dir)" }
 
     /// split 在 xml 之后加载，同名时以 split 为准。
     var dynaCfgItems: [String: String] {
         guard let cfg = dynaCfg else { return [:] }
         return cfg.xmlItems.merging(cfg.splitItems) { $1 }
-    }
-
-    /// 微信要求 VoipUseCallKitSwitch == 0 才走 CallKit，没下发按 1（关）处理。
-    var callKitEnabled: Bool {
-        guard let value = dynaCfgItems[Self.callKitKey]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        return !value.isEmpty && Int(value) == 0
     }
 
     var topMenuOrder: [String] { TopMenuEntry.currentOrder(dynaCfgItems) }
@@ -528,46 +518,6 @@ final class WCLabStore: ObservableObject {
             self.dynaCfg = cfg
             self.appendLog("\(log)：成功 \(succeeded)/\(dirs.count) 个账号")
             if let failure { self.message = failure }
-        }
-    }
-
-    /// 打开：两个文件都写成 0；关闭：按第一次打开前记下的原值还原。
-    func setCallKit(enabled: Bool) {
-        let dirs = targetDirectories
-        guard !dirs.isEmpty, !isBusy else { return }
-        let shouldLock = enabled && lockAfterWrite
-        let key = Self.callKitKey
-        runTask {
-            var succeeded = 0
-            var failure: String?
-            for dir in dirs {
-                let recordKey = self.callKitOriginalKey(dir)
-                var ok: Bool
-                var error: NSString?
-                if enabled {
-                    if UserDefaults.standard.dictionary(forKey: recordKey) == nil, let cfg = WCLabDynaCfg.load(forExptDirectory: dir) {
-                        UserDefaults.standard.set([
-                            "xml": cfg.xmlExists ? (cfg.xmlItems[key] ?? Self.absentMarker) : Self.noFileMarker,
-                            "split": cfg.splitItems[key] ?? Self.absentMarker,
-                        ], forKey: recordKey)
-                    }
-                    ok = WCLabDynaCfg.writeXmlItems([key: "0"], splitItems: [key: "0"], forExptDirectory: dir, lock: shouldLock, error: &error)
-                } else {
-                    let original = UserDefaults.standard.dictionary(forKey: recordKey) as? [String: String]
-                    let xml = original?["xml"] ?? "1"  // 没有记录时按微信默认的 1（关）写回
-                    let split = original?["split"] ?? Self.absentMarker
-                    let restored: (String) -> Any = { [Self.absentMarker, Self.noFileMarker].contains($0) ? NSNull() : $0 as Any }
-                    ok = WCLabDynaCfg.writeXmlItems([key: restored(xml)], splitItems: [key: restored(split)],
-                                                    forExptDirectory: dir, lock: false, error: &error)
-                    // 原本没有 dynacfg.xml，且里面已经没有别的项，就删掉 WCLab 新建的那个。
-                    if ok, xml == Self.noFileMarker, WCLabDynaCfg.load(forExptDirectory: dir)?.xmlItems.isEmpty == true {
-                        ok = WCLabDynaCfg.removeXml(forExptDirectory: dir, error: &error)
-                    }
-                    if ok { UserDefaults.standard.removeObject(forKey: recordKey) }
-                }
-                if ok { succeeded += 1 } else if failure == nil { failure = error as String? }
-            }
-            await self.finishDynaCfgWrite(dirs, succeeded: succeeded, failure: failure, log: "\(enabled ? "开启" : "关闭") CallKit")
         }
     }
 

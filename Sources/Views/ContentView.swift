@@ -184,18 +184,10 @@ struct ContentView: View {
                     Label("加号菜单", systemImage: "plus.circle")
                 }
                 .disabled(!store.sandboxReady || store.isBusy || store.dynaCfg == nil)
-
-                Toggle(isOn: Binding(
-                    get: { store.callKitEnabled },
-                    set: { store.setCallKit(enabled: $0) }
-                )) {
-                    Label("CallKit 来电界面", systemImage: "phone")
-                }
-                .disabled(!store.sandboxReady || store.isBusy || store.dynaCfg == nil)
             } header: {
                 Text("动态配置")
             } footer: {
-                Text("改的是微信的 dynacfg.xml，服务端下发新配置时会被覆盖，开着写入后锁定能挡住。\nCallKit 要 VoipUseCallKitSwitch 为 0，还要在微信「设置 → 新消息通知」里打开语音和视频通话提醒。")
+                Text("改的是微信的 dynacfg.xml，服务端下发新配置时会被覆盖，开着写入后锁定能挡住。")
             }
 
             Section("精选实验") {
