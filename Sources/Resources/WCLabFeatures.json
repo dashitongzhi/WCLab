@@ -1,5 +1,5 @@
 {
-  "timestamp": 1796548863,
+  "timestamp": 1796566434,
   "categories": [
     {
       "id": "visual",
@@ -67,6 +67,18 @@
       "keys": [
         {
           "key": "clicfg_apns_content_new_setting_ui",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "dark_bubble_style",
+      "title": "深色气泡",
+      "desc": "深色模式下聊天气泡换用新配色。",
+      "category": "visual",
+      "keys": [
+        {
+          "key": "clicfg_dark_bubble_style",
           "value": "1"
         }
       ]
@@ -155,6 +167,18 @@
         },
         {
           "key": "clicfg_moments_like_easter_egg_confetti_ignore_active_time_2026",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "moments_post_without_action_sheet",
+      "title": "发朋友圈直接进相册",
+      "desc": "点朋友圈右上角相机不再弹出「拍摄 / 从相册选择」，直接进相册，拍摄按钮放在相册里。",
+      "category": "moments",
+      "keys": [
+        {
+          "key": "clicfg_moments_post_without_action_sheet",
           "value": "1"
         }
       ]
