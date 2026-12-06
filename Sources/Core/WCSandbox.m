@@ -282,8 +282,27 @@ static BOOL WCTargetOpens(NSString *path) {
     return errno != EPERM;
 }
 
+/// 巨魔装包签了 no-sandbox 这类越沙盒 entitlement 后，进程不走沙盒扩展
+/// 也能直接读写别的容器。这个哨兵 handle 表示「本来就有权限，没有扩展可释放」。
+#define WC_DIRECT_HANDLE INT64_MAX
+
+/// 目标路径现在是不是就能直接打开。能打开说明已在沙盒之外（巨魔越沙盒装包）；
+/// 自签名下跨容器会 EPERM，返回 NO 让上层回退到 worse_query 逃逸。只认真正成功，
+/// 不像 WCTargetOpens 那样把非 EPERM 的失败也当成放行。
+static BOOL WCDirectlyAccessible(NSString *path) {
+    if (!path.length) return NO;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0) { close(fd); return YES; }
+    if (errno == ENOTDIR) return access(path.fileSystemRepresentation, R_OK) == 0;
+    return NO;
+}
+
 /// 逐个 Group / flag 组合尝试，返回第一个真正能打开 target 的 handle。
 static int64_t WCGrantAccessVerbose(NSString *path, NSMutableArray<NSString *> *attempts) {
+    if (WCDirectlyAccessible(path)) {
+        if (attempts) [attempts insertObject:@"direct: ok（越沙盒，免扩展）" atIndex:0];
+        return WC_DIRECT_HANDLE;
+    }
     NSArray<NSString *> *usable = WCUsableAppGroups();
     if (!usable.count) {
         if (attempts) [attempts addObject:@"没有可用的 App Group（签名里没有 group，或容器不存在）"];
@@ -328,6 +347,7 @@ int64_t WCGrantAccess(NSString *path, NSString *_Nullable *_Nullable method) {
 }
 
 void WCReleaseAccess(int64_t handle) {
+    if (handle == WC_DIRECT_HANDLE) return; // 直接访问没有扩展可放
     worse_query_release(handle);
 }
 
@@ -714,6 +734,19 @@ static BOOL WCPathGone(NSString *path) {
     return path.length && lstat(path.fileSystemRepresentation, &info) != 0 && errno == ENOENT;
 }
 
+/// 能不能直接把这个目录列出来。沙盒里列别的 App 容器根会被拦（返回 nil），
+/// 巨魔越沙盒装包能列全部容器——用它判断走不走直接枚举。
+static BOOL WCCanListDirectly(NSString *dir) {
+    return [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL].count > 0;
+}
+
+/// 容器根的元数据 plist 里 MCMMetadataIdentifier 就是对应的 bundle id。
+static NSString *WCContainerBundleID(NSString *containerPath) {
+    NSString *plist = [containerPath stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+    id ident = [NSDictionary dictionaryWithContentsOfFile:plist][@"MCMMetadataIdentifier"];
+    return [ident isKindOfClass:NSString.class] ? ident : nil;
+}
+
 /// 依次用 LaunchServices 列举、SpringBoardServices 取 Bundle ID、直接读 LaunchServices 数据库找微信，
 /// 前一种拿不到才用下一种（不同签名下能用的接口不一样）。
 NSArray<WCWeChatApp *> *WCWeChatApps(void) {
@@ -744,6 +777,44 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
                    WCProxyString(proxy, @"bundleURL"),
                    WCProxyString(proxy, @"bundleExecutable"));
     };
+
+    // 0. 巨魔越沙盒装包：能直接列容器目录时，读元数据 plist 定位微信就够了，
+    //    直接返回，绝不落到下面 worse_query 那套 fsgetpath 暴力枚举（那是沙盒里才需要的）。
+    NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
+    NSString *bundleRoot = @"/private/var/containers/Bundle/Application";
+    if (WCCanListDirectly(dataRoot)) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        // bundle id → 数据容器
+        NSMutableDictionary<NSString *, NSString *> *dataByID = [NSMutableDictionary dictionary];
+        for (NSString *uuid in [fm contentsOfDirectoryAtPath:dataRoot error:NULL] ?: @[]) {
+            NSString *container = [dataRoot stringByAppendingPathComponent:uuid];
+            NSString *bid = WCContainerBundleID(container);
+            if (bid.length && !dataByID[bid]) dataByID[bid] = container;
+        }
+        // 遍历安装包容器，挑出微信的 .app，配上它的数据容器。
+        for (NSString *uuid in [fm contentsOfDirectoryAtPath:bundleRoot error:NULL] ?: @[]) {
+            NSString *bundleContainer = [bundleRoot stringByAppendingPathComponent:uuid];
+            NSString *appPath = nil, *executable = nil, *name = nil;
+            NSString *bid = WCContainerBundleID(bundleContainer);
+            for (NSString *entry in [fm contentsOfDirectoryAtPath:bundleContainer error:NULL] ?: @[]) {
+                if (![entry.pathExtension isEqualToString:@"app"]) continue;
+                appPath = [bundleContainer stringByAppendingPathComponent:entry];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                                      [appPath stringByAppendingPathComponent:@"Info.plist"]];
+                executable = info[@"CFBundleExecutable"];
+                name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+                if (!bid.length) bid = info[@"CFBundleIdentifier"];
+                break;
+            }
+            if (!WCIsWeChatPackage(appPath, executable)) continue;
+            add(bid, name, bid.length ? dataByID[bid] : nil, appPath, executable);
+        }
+        WCSandboxLog(@"直接枚举容器：微信 %lu 个（巨魔越沙盒，免暴力枚举）", (unsigned long)result.count);
+        [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
+            return [a.bundleID compare:b.bundleID];
+        }];
+        return result;
+    }
 
     // 1. LaunchServices 列出全部已装 App。
     NSArray *proxies = nil;
