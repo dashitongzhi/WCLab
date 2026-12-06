@@ -35,9 +35,11 @@
 
 如果签名时提示描述文件不允许某个 Group，把 `WCLab.entitlements` 里对应的那行删掉即可。
 
+巨魔（TrollStore）用户直接装 `.tipa`。它用 ldid 伪签了 `com.apple.private.security.no-sandbox`（保留自己的容器、去掉沙盒）加 `AppDataContainers`，进程不走 worse_query 逃逸就能直接读写微信容器，不受 iOS 版本限制（装得上巨魔即可），最低系统 16.0。沙盒自检会显示 `direct: ok`。
+
 ## 下载
 
-在 [Releases](https://github.com/huami1314/WCLab/releases/latest) 下载 IPA，也可以在 [Actions](https://github.com/huami1314/WCLab/actions) 里下载最新提交的构建。
+在 [Releases](https://github.com/huami1314/WCLab/releases/latest) 下载：侧载用 `.ipa`，巨魔用 `.tipa`。也可以在 [Actions](https://github.com/huami1314/WCLab/actions) 里下载最新提交的构建。
 
 ## 远程清单格式
 
@@ -66,13 +68,13 @@
 
 ## 构建
 
-需要 Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+需要 Xcode、[XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 [ldid](https://github.com/ProcursusTeam/ldid)（`brew install ldid`）。
 
 ```sh
 .github/scripts/build-ipa.sh
 ```
 
-产物在 `build/WCLab_<版本>.ipa`。build 号取 UTC+8 时间的月日时分。
+一次编译出两个产物：侧载用的 `build/WCLab_<版本>.ipa`（ad-hoc 签名）和巨魔用的 `build/WCLab_<版本>.tipa`（ldid 伪签越沙盒 entitlement）。build 号取 UTC+8 时间的月日时分。
 
 ## 鸣谢
 

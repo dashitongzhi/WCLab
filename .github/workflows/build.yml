@@ -1,7 +1,8 @@
 name: Build IPA
 
-# 每次推到 main、提 PR、打 v* 标签或手动触发都会出一个 ad-hoc 签名的 IPA，
-# 签名里保留 App Group，AltStore、SideStore 重签时能识别。
+# 每次推到 main、提 PR、打 v* 标签或手动触发都会出两个包：
+#   .ipa  —— ad-hoc 签名、带 App Group，给 AltStore / SideStore 侧载。
+#   .tipa —— ldid 伪签、带越沙盒 entitlement，给巨魔（TrollStore），装上直接读写微信 cfg。
 # 每次都上传为 Artifact；打标签时同时发到对应的 Release。
 
 on:
@@ -35,15 +36,20 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Install ldid
+        run: brew install ldid
+
       - name: Build IPA
         id: build
         run: .github/scripts/build-ipa.sh "$RUNNER_TEMP/ipa"
 
-      - name: Upload IPA artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
           name: WCLab-${{ steps.build.outputs.version }}-${{ steps.build.outputs.build }}
-          path: ${{ steps.build.outputs.ipa }}
+          path: |
+            ${{ steps.build.outputs.ipa }}
+            ${{ steps.build.outputs.tipa }}
           if-no-files-found: error
           retention-days: 14
 
@@ -52,6 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IPA: ${{ steps.build.outputs.ipa }}
+          TIPA: ${{ steps.build.outputs.tipa }}
         run: |
           # 说明取 CHANGELOG.md 里对应版本那一节，没有就只写版本号。
           notes="$RUNNER_TEMP/release-notes.md"
@@ -64,4 +71,4 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --title "WCLab $TAG" --notes-file "$notes"
           fi
-          gh release upload "$TAG" "$IPA" --clobber
+          gh release upload "$TAG" "$IPA" "$TIPA" --clobber
