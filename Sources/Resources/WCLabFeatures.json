@@ -1,5 +1,5 @@
 {
-  "timestamp": 1796568181,
+  "timestamp": 1796568290,
   "categories": [
     {
       "id": "visual",
@@ -79,6 +79,22 @@
       "keys": [
         {
           "key": "clicfg_dark_bubble_style",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "new_contacts_search",
+      "title": "通讯录独立搜索",
+      "desc": "换用新版通讯录：顶部入口合并，点搜索框进只搜联系人的独立搜索页，不再跳到全局搜索。",
+      "category": "visual",
+      "keys": [
+        {
+          "key": "clicfg_use_new_contacts_vc",
+          "value": "1"
+        },
+        {
+          "key": "clicfg_use_contacts_search_page",
           "value": "1"
         }
       ]
@@ -227,22 +243,6 @@
       "keys": [
         {
           "key": "clicfg_inviter_user_all_member_can_see",
-          "value": "1"
-        }
-      ]
-    },
-    {
-      "id": "new_contacts_search",
-      "title": "通讯录独立搜索",
-      "desc": "换用新版通讯录：顶部入口合并，点搜索框进只搜联系人的独立搜索页，不再跳到全局搜索。",
-      "category": "utility",
-      "keys": [
-        {
-          "key": "clicfg_use_new_contacts_vc",
-          "value": "1"
-        },
-        {
-          "key": "clicfg_use_contacts_search_page",
           "value": "1"
         }
       ]
