@@ -14,6 +14,8 @@
 
 static const NSUInteger kMaxFileSize = 64 * 1024 * 1024;
 
+NSString *const WCExptBackupSourceFile = @"source.txt";
+
 @implementation WCExptStore
 
 #pragma mark - 读写
@@ -115,11 +117,19 @@ static const NSUInteger kMaxFileSize = 64 * 1024 * 1024;
     return [names sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator.allObjects;
 }
 
++ (NSString *)sourceDirectoryOfBackup:(NSString *)backupName {
+    NSString *path = [[[self backupRoot] stringByAppendingPathComponent:backupName]
+                      stringByAppendingPathComponent:WCExptBackupSourceFile];
+    NSString *dir = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    return dir.length ? dir : nil;
+}
+
 + (BOOL)restoreFromBackup:(NSString *)backupName toDirectory:(NSString *)dir diagnostic:(NSString **)diag {
     NSMutableString *log = [NSMutableString string];
     NSString *folder = [[self backupRoot] stringByAppendingPathComponent:backupName];
     NSFileManager *files = NSFileManager.defaultManager;
-    NSArray<NSString *> *names = [files contentsOfDirectoryAtPath:folder error:nil];
+    NSArray<NSString *> *names = [[files contentsOfDirectoryAtPath:folder error:nil]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"self ENDSWITH '.cache'"]];
     if (!names.count) {
         if (diag) *diag = @"该备份为空或不存在";
         return NO;

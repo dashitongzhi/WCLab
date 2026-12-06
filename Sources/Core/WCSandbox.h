@@ -52,8 +52,7 @@ NSString *WCAppGroupDiagnostics(void);
 @property (nonatomic, copy) NSString *containerPath;
 @end
 
-/// 枚举所有微信/微信分身（bundle id 含 com.tencent.xin / wechat，或名字含“微信”）。
-/// 按 bundle id 排序，首个通常是主 App。
+/// 从 LaunchServices 数据库列出所有微信（含多开），按安装包是不是 WeChat 认，不看 Bundle ID。
 NSArray<WCWeChatApp *> *WCWeChatApps(void);
 
 /// 当前选中的微信容器（多开时用于固定操作对象）。
@@ -62,15 +61,5 @@ NSString *_Nullable WCPreferredContainer(void);
 
 /// 在指定容器里找 mmexpt 目录（多开时直接指定分身容器）。
 NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString *_Nullable *_Nullable diagnostic);
-
-/// 定位微信的 Data 容器根目录，例如
-/// /private/var/mobile/Containers/Data/Application/<UUID>
-/// 失败返回 nil，diagnostic 输出尝试过程。
-NSString *_Nullable WCWeChatDataContainer(NSString *_Nullable *_Nullable diagnostic);
-
-/// 在微信 Data 容器里递归查找所有名为 mmexpt 的目录（可能多个账号）。
-/// 对容器根申请扩展后遍历整棵子树，不依赖对目录层级的任何假设。
-/// diagnostic 输出容器浅层结构、遍历统计和名字带 expt 的条目，便于定位。
-NSArray<NSString *> *WCExptDirectories(NSString *_Nullable *_Nullable diagnostic);
 
 NS_ASSUME_NONNULL_END

@@ -110,9 +110,9 @@ struct ContentView: View {
     private var currentContainerBundleID: String {
         if let path = store.selectedContainerPath,
            let app = store.wechatApps.first(where: { $0.containerPath == path }) {
-            return app.bundleID
+            return app.shortName
         }
-        return store.wechatApps.first?.bundleID ?? "未定位"
+        return store.wechatApps.first?.shortName ?? "未定位"
     }
 
     private var home: some View {
@@ -120,7 +120,12 @@ struct ContentView: View {
             Section("微信环境") {
                 LabeledContent("状态", value: store.isBusy ? "检测中…" : store.sandboxStatusText)
                 if store.wechatApps.isEmpty {
-                    LabeledContent("微信容器", value: "未定位")
+                    // 有些签名环境下枚举不到已安装的 App，但兜底路径仍能定位到容器，这时显示容器目录名。
+                    LabeledContent("微信容器") {
+                        Text(store.containerPath.map { ($0 as NSString).lastPathComponent } ?? "未定位")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 } else {
                     pickerRow("微信容器", value: currentContainerBundleID) { picker = .container }
                 }
@@ -763,6 +768,7 @@ struct SessionLogView: View {
 struct ContainerPickerView: View {
     @EnvironmentObject private var store: WCLabStore
     @Environment(\.dismiss) private var dismiss
+    @State private var manualPath = ""
 
     var body: some View {
         List {
@@ -779,7 +785,7 @@ struct ContainerPickerView: View {
                                     .foregroundStyle(Color(uiColor: .label))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text("(\(app.bundleID))")
+                                Text(app.bundleID.isEmpty ? "手动添加" : "(\(app.bundleID))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -797,6 +803,20 @@ struct ContainerPickerView: View {
                 }
             } footer: {
                 Text("多开时分身各自一个容器，切换只影响当前操作的缓存目录。")
+            }
+
+            Section {
+                TextField("/private/var/mobile/Containers/Data/Application/…/mmexpt", text: $manualPath, axis: .vertical)
+                    .font(.footnote.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("添加") {
+                    store.addManualAccount(manualPath)
+                    dismiss()
+                }
+                .disabled(manualPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isBusy)
+            } header: {
+                Text("手动添加 mmexpt 目录")
             }
         }
         .navigationTitle("微信容器")

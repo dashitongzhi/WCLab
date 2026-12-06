@@ -16,6 +16,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 备份目录里记录来源账号目录的文件名。
+extern NSString *const WCExptBackupSourceFile;
+
 @interface WCExptStore : NSObject
 
 /// 读取文件内容。
@@ -30,7 +33,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 列出已有备份（按时间倒序）。
 + (NSArray<NSString *> *)listBackups;
 
-/// 从指定备份还原到 mmexpt 目录。
+/// 备份来自哪个账号目录；旧备份没有记录时返回 nil。
++ (nullable NSString *)sourceDirectoryOfBackup:(NSString *)backupName;
+
+/// 从指定备份还原到 mmexpt 目录，只写回两个缓存文件。
 + (BOOL)restoreFromBackup:(NSString *)backupName toDirectory:(NSString *)dir diagnostic:(NSString *_Nullable *_Nullable)diag;
 
 @end

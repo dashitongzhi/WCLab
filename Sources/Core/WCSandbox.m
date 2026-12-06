@@ -12,29 +12,25 @@
 //
 
 #import "WCSandbox.h"
+#import "WCLSDatabase.h"
 #import "worse_query.h"
 
 #include <dlfcn.h>
-#include <xpc/xpc.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
-#include <sys/fsgetpath.h>
 #include <dirent.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/fat.h>
 #include <libkern/OSByteOrder.h>
 
+/// 读不到签名里的 Group 时才用的兜底。
 static NSString *const kOwnGroup = @"group.com.huami.wclab";
-/// GestaltX 使用的 Group，已在该设备上验证可以签发扩展，作为兜底。
-static NSString *const kPeerGroup = @"group.com.huami.gestultx";
 static NSString *const kOverrideKey = @"wclab.appGroupOverride";
 static NSString *const kAppsRoot = @"/private/var/mobile/Containers/Data/Application";
 
@@ -221,10 +217,11 @@ NSArray<NSString *> *WCAppGroupCandidates(void) {
     }
     for (NSString *group in signedGroups) [ordered addObject:group];
 
-    [ordered addObject:kOwnGroup];
-    [ordered addObject:kPeerGroup];
-    NSString *bundleGroup = [@"group." stringByAppendingString:NSBundle.mainBundle.bundleIdentifier ?: @"com.huami.wclab"];
-    [ordered addObject:bundleGroup];
+    // 签名里有 Group 就只列签名里的，不再塞进设备上根本不存在的内置 Group。
+    if (!signedGroups.count) {
+        [ordered addObject:kOwnGroup];
+        [ordered addObject:[@"group." stringByAppendingString:NSBundle.mainBundle.bundleIdentifier ?: @"com.huami.wclab"]];
+    }
 
     NSMutableArray<NSString *> *result = [NSMutableArray array];
     for (NSString *group in ordered) {
@@ -403,7 +400,7 @@ NSString *WCAppGroupDiagnostics(void) {
     [attempts removeAllObjects];
     NSString *container = nil;
     handle = -1;
-    NSString *probe = WCWeChatDataContainer(nil);
+    NSString *probe = WCPreferredContainer();
     if (probe) {
         handle = WCGrantAccessVerbose(probe, attempts);
         container = probe;
@@ -425,201 +422,6 @@ NSString *WCAppGroupDiagnostics(void) {
         }
     }
     return out;
-}
-
-#pragma mark - 微信容器定位
-
-/// 直接列 .../Data/Application，靠每个容器的 metadata plist 认出微信。
-/// 比 inode 反查快，也不依赖 LaunchServices 数据库格式。
-static NSString *WCContainerFromMetadata(NSString **diagnostic) {
-    NSMutableString *log = [NSMutableString string];
-    NSString *method = nil;
-    int64_t token = WCGrantAccess(kAppsRoot, &method);
-    [log appendFormat:@"授权 App 容器父目录：%@\n", method ?: @"(nil)"];
-    if (token < 0) {
-        if (diagnostic) *diagnostic = log;
-        return nil;
-    }
-
-    NSString *found = nil;
-    DIR *dir = opendir(kAppsRoot.fileSystemRepresentation);
-    if (!dir) {
-        [log appendFormat:@"opendir 失败 errno=%d (%s)\n", errno, strerror(errno)];
-        WCReleaseAccess(token);
-        if (diagnostic) *diagnostic = log;
-        return nil;
-    }
-    NSUInteger scanned = 0;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL && !found) {
-        const char *raw = entry->d_name;
-        if (raw[0] == '.') continue;
-        NSString *uuid = [NSString stringWithUTF8String:raw];
-        if (![[NSUUID alloc] initWithUUIDString:uuid]) continue;
-        scanned++;
-        NSString *container = [kAppsRoot stringByAppendingPathComponent:uuid];
-        NSString *meta = [container stringByAppendingPathComponent:
-                          @".com.apple.mobile_container_manager.metadata.plist"];
-        NSData *data = [NSData dataWithContentsOfFile:meta options:0 error:nil];
-        if (!data.length || data.length > 64 * 1024) continue;
-        NSDictionary *plist = [NSPropertyListSerialization propertyListWithData:data
-                                                                       options:NSPropertyListImmutable
-                                                                        format:NULL
-                                                                         error:nil];
-        NSString *identifier = plist[@"MCMMetadataIdentifier"];
-        if ([identifier isEqualToString:@"com.tencent.xin"]) {
-            found = container;
-            [log appendFormat:@"命中 %@ → %@\n", uuid, identifier];
-        }
-    }
-    closedir(dir);
-    [log appendFormat:@"扫描 %lu 个容器目录%@\n", (unsigned long)scanned, found ? @"" : @"，未命中"];
-    WCReleaseAccess(token);
-    if (diagnostic) *diagnostic = log;
-    return found;
-}
-
-typedef void *(*q_create_fn)(void);
-typedef void (*q_set_class_fn)(void *, uint64_t);
-typedef void (*q_set_identifiers_fn)(void *, xpc_object_t);
-typedef void (*q_set_flags_fn)(void *, uint64_t);
-typedef void *(*q_get_one_fn)(void *);
-typedef const char *(*q_obj_path_fn)(void *);
-typedef void (*q_free_fn)(void *);
-
-/// 用 fsgetpath 做 inode 反查，扫描出微信数据容器的 UUID。
-static NSString *WCInodeScanWeChatContainer(NSMutableString *log) {
-    struct statfs volume;
-    if (statfs(NSHomeDirectory().fileSystemRepresentation, &volume) != 0) {
-        [log appendString:@"inode 扫描：statfs 失败\n"];
-        return nil;
-    }
-    uint64_t top = 0;
-    NSString *probe = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    int fd = open(probe.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        struct stat st;
-        if (fstat(fd, &st) == 0) top = st.st_ino;
-        close(fd);
-        unlink(probe.fileSystemRepresentation);
-    }
-    const uint64_t margin = 262144, fallbackTop = 40000000;
-    uint64_t start = top ? top + margin : fallbackTop;
-
-    char path[PATH_MAX];
-    NSTimeInterval began = NSProcessInfo.processInfo.systemUptime;
-    uint64_t scanned = 0, hits = 0;
-    NSString *found = nil;
-
-    for (uint64_t inode = start; inode >= 16; --inode) {
-        if ((inode & 4095) == 0 && NSProcessInfo.processInfo.systemUptime - began > 20.0) break;
-        scanned++;
-        if (fsgetpath(path, sizeof(path), &volume.f_fsid, inode) <= 0) continue;
-        if (!strstr(path, "Containers/Data/Application/")) continue;
-        if (!strstr(path, "com.tencent.xin")) continue;
-        hits++;
-        NSString *full = [NSString stringWithUTF8String:path];
-        if (!full.length) continue;
-        if ([full hasPrefix:@"/var/"]) full = [@"/private" stringByAppendingString:full];
-        NSArray<NSString *> *parts = [full componentsSeparatedByString:@"/"];
-        NSUInteger idx = [parts indexOfObject:@"Application"];
-        if (idx == NSNotFound || idx + 1 >= parts.count) continue;
-        NSString *uuid = parts[idx + 1];
-        if (![[NSUUID alloc] initWithUUIDString:uuid]) continue;
-        found = [kAppsRoot stringByAppendingPathComponent:uuid];
-        [log appendFormat:@"inode %llu → %@\n", inode, full];
-        break;
-    }
-    [log appendFormat:@"inode 扫描：从 %llu 向下扫 %llu 个 inode，命中 %llu 个，用时 %.2fs%@\n",
-     start, scanned, hits, NSProcessInfo.processInfo.systemUptime - began,
-     found ? @"" : @"（未找到）"];
-    return found;
-}
-
-NSString *WCWeChatDataContainer(NSString **diagnostic) {
-    NSString *preferred = WCPreferredContainer();
-    if (preferred.length) {
-        if (diagnostic) *diagnostic = [NSString stringWithFormat:@"使用已选容器：%@\n", preferred];
-        return preferred;
-    }
-    NSMutableString *log = [NSMutableString string];
-
-    // 方法 1：metadata plist 反查（最快、最准）。
-    NSString *metaDiag = nil;
-    NSString *found = WCContainerFromMetadata(&metaDiag);
-    if (metaDiag.length) [log appendString:metaDiag];
-    if (found) {
-        if (diagnostic) *diagnostic = log;
-        return found;
-    }
-
-    // 方法 2：LaunchServices 的 LSApplicationProxy。
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY | RTLD_LOCAL);
-    Class proxy = NSClassFromString(@"LSApplicationProxy");
-    SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
-    if (proxy && [proxy respondsToSelector:proxySel]) {
-        id appProxy = ((id (*)(id, SEL, NSString *))objc_msgSend)(proxy, proxySel, @"com.tencent.xin");
-        if (appProxy) {
-            for (NSString *key in @[@"dataContainerURL", @"containerURL", @"bundleURL"]) {
-                SEL getter = NSSelectorFromString(key);
-                if (![appProxy respondsToSelector:getter]) continue;
-                id value = ((id (*)(id, SEL))objc_msgSend)(appProxy, getter);
-                NSString *path = [value isKindOfClass:NSURL.class] ? ((NSURL *)value).path : nil;
-                [log appendFormat:@"LSApplicationProxy.%@ = %@\n", key, path ?: @"(nil)"];
-                if (path.length && [path hasPrefix:kAppsRoot]) {
-                    if (diagnostic) *diagnostic = log;
-                    return path;
-                }
-            }
-        } else {
-            [log appendString:@"LSApplicationProxy 返回 nil —— 微信可能没有安装\n"];
-        }
-        SEL groupsSel = NSSelectorFromString(@"groupContainerURLs");
-        if (appProxy && [appProxy respondsToSelector:groupsSel]) {
-            id groups = ((id (*)(id, SEL))objc_msgSend)(appProxy, groupsSel);
-            [log appendFormat:@"LSApplicationProxy.groupContainerURLs = %@\n", groups ?: @"(nil)"];
-        }
-    }
-
-    // 方法 3：container_query 逐个 class 探测。这是系统自己的查询接口，
-    // 拿到的路径带 metadata 身份，比猜容器目录可靠。
-    void *manager = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (manager) {
-        q_create_fn create = (q_create_fn)dlsym(manager, "container_query_create");
-        q_set_class_fn setClass = (q_set_class_fn)dlsym(manager, "container_query_set_class");
-        q_set_identifiers_fn setIdentifiers = (q_set_identifiers_fn)dlsym(manager, "container_query_set_identifiers");
-        q_set_flags_fn setFlags = (q_set_flags_fn)dlsym(manager, "container_query_operation_set_flags");
-        q_get_one_fn getOne = (q_get_one_fn)dlsym(manager, "container_query_get_single_result");
-        q_obj_path_fn getPath = (q_obj_path_fn)dlsym(manager, "container_object_get_path");
-        q_free_fn freeQuery = (q_free_fn)dlsym(manager, "container_query_free");
-        if (create && setClass && setIdentifiers && setFlags && getOne && getPath && freeQuery) {
-            for (uint64_t cls = 1; cls <= 16 && !found; ++cls) {
-                void *query = create();
-                if (!query) continue;
-                setClass(query, cls);
-                setIdentifiers(query, xpc_string_create("com.tencent.xin"));
-                setFlags(query, 0x100000000ULL); // metadata only，绝不创建容器
-                void *object = getOne(query);
-                const char *raw = object ? getPath(object) : NULL;
-                NSString *path = raw ? [NSString stringWithUTF8String:raw] : nil;
-                freeQuery(query);
-                if (!path.length) continue;
-                if ([path hasPrefix:@"/var/"]) path = [@"/private" stringByAppendingString:path];
-                [log appendFormat:@"container_query class %llu → %@\n", cls, path];
-                if ([path hasPrefix:kAppsRoot]) found = path;
-            }
-        }
-        dlclose(manager);
-    }
-    if (found) {
-        if (diagnostic) *diagnostic = log;
-        return found;
-    }
-
-    // 方法 4：inode 反查。
-    NSString *scanned = WCInodeScanWeChatContainer(log);
-    if (diagnostic) *diagnostic = log;
-    return scanned;
 }
 
 #pragma mark - 递归查找 mmexpt
@@ -791,17 +593,19 @@ static BOOL WCDirExists(NSString *path) {
     return lstat(path.fileSystemRepresentation, &info) == 0 && S_ISDIR(info.st_mode);
 }
 
-static NSString *WCExptInAccountDir(NSString *account, NSUInteger *budget) {
+/// account 本身带 mmexpt 就返回它；否则再往下看一层，返回所有 <子目录>/mmexpt。
+/// 新版微信是 Library/WechatPrivate/<账号哈希>/mmexpt，多账号时这一层下面有多个哈希目录，要全部收集。
+static NSArray<NSString *> *WCExptInAccountDir(NSString *account, NSUInteger *budget) {
     if (WCDirExists([account stringByAppendingPathComponent:@"mmexpt"])) {
-        return [account stringByAppendingPathComponent:@"mmexpt"];
+        return @[[account stringByAppendingPathComponent:@"mmexpt"]];
     }
-    if (*budget == 0) return nil;
+    if (*budget == 0) return @[];
     DIR *dir = opendir(account.fileSystemRepresentation);
-    if (!dir) return nil;
-    NSString *found = nil;
+    if (!dir) return @[];
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
     struct dirent *entry;
     NSUInteger seen = 0;
-    while ((entry = readdir(dir)) != NULL && seen < 200 && !found) {
+    while ((entry = readdir(dir)) != NULL && seen < 200) {
         const char *raw = entry->d_name;
         if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0'))) continue;
         seen++;
@@ -811,7 +615,7 @@ static NSString *WCExptInAccountDir(NSString *account, NSUInteger *budget) {
         if (!WCEntryIsDir(child, entry)) continue;
         (*budget)--;
         if (WCDirExists([child stringByAppendingPathComponent:@"mmexpt"])) {
-            found = [child stringByAppendingPathComponent:@"mmexpt"];
+            [found addObject:[child stringByAppendingPathComponent:@"mmexpt"]];
         }
         if (*budget == 0) break;
     }
@@ -850,8 +654,8 @@ static NSArray<NSString *> *WCTargetedExptSearch(NSString *container, NSMutableS
                 hits++;
                 continue;
             }
-            NSString *nested = WCExptInAccountDir(full, &budget);
-            if (nested && ![found containsObject:nested]) {
+            for (NSString *nested in WCExptInAccountDir(full, &budget)) {
+                if ([found containsObject:nested]) continue;
                 [found addObject:nested];
                 hits++;
             }
@@ -876,23 +680,6 @@ static NSArray<NSString *> *WCTargetedExptSearch(NSString *container, NSMutableS
 @implementation WCWeChatApp
 @end
 
-static NSString *WCProxyString(id proxy, NSString *selectorName) {
-    SEL sel = NSSelectorFromString(selectorName);
-    if (!proxy || ![proxy respondsToSelector:sel]) return nil;
-    id value = ((id (*)(id, SEL))objc_msgSend)(proxy, sel);
-    if ([value isKindOfClass:NSURL.class]) return ((NSURL *)value).path;
-    if ([value isKindOfClass:NSString.class]) return value;
-    return nil;
-}
-
-static BOOL WCIsWeChatBundle(NSString *bundleID, NSString *name) {
-    NSString *lower = bundleID.lowercaseString;
-    if ([lower containsString:@"com.tencent.xin"]) return YES;
-    if ([lower containsString:@"wechat"] || [lower containsString:@"weixin"]) return YES;
-    if ([name containsString:@"微信"]) return YES;
-    return NO;
-}
-
 void WCSetPreferredContainer(NSString *path) {
     WCPreferredContainerPath = [path copy];
 }
@@ -901,62 +688,23 @@ NSString *WCPreferredContainer(void) {
     return WCPreferredContainerPath;
 }
 
+/// 只从 LaunchServices 数据库认微信：安装目录是 WeChat.app 或 CFBundleName 是 WeChat。
+/// 不按 Bundle ID 认，改了 ID 的多开也能认出来；微信输入法、企业微信、WCLab 自己都不会混进来。
 NSArray<WCWeChatApp *> *WCWeChatApps(void) {
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY | RTLD_LOCAL);
     NSMutableArray<WCWeChatApp *> *result = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
-
-    NSArray *proxies = nil;
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (workspaceClass) {
-        id workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, NSSelectorFromString(@"defaultWorkspace"));
-        for (NSString *name in @[@"allInstalledApplications", @"allApplications"]) {
-            SEL sel = NSSelectorFromString(name);
-            if (workspace && [workspace respondsToSelector:sel]) {
-                proxies = ((id (*)(id, SEL))objc_msgSend)(workspace, sel);
-                if (proxies.count) break;
-            }
-        }
+    NSArray<WCLSApp *> *apps = WCLaunchServicesApps();
+    for (WCLSApp *app in apps) {
+        BOOL isWeChat = [app.bundlePath.lastPathComponent isEqualToString:@"WeChat.app"] ||
+                        [app.bundleName isEqualToString:@"WeChat"];
+        if (!isWeChat) continue;
+        WCWeChatApp *item = [WCWeChatApp new];
+        item.bundleID = app.bundleID;
+        item.displayName = app.name;
+        item.containerPath = app.container;
+        [result addObject:item];
+        WCSandboxLog(@"微信 %@（%@）→ %@", app.bundleID, app.bundlePath.lastPathComponent ?: app.bundleName ?: @"?", app.container.lastPathComponent);
     }
-    if (!proxies.count) {
-        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
-        for (NSString *name in @[@"allInstalledApplications", @"installedApplications"]) {
-            SEL sel = NSSelectorFromString(name);
-            if (proxyClass && [proxyClass respondsToSelector:sel]) {
-                proxies = ((id (*)(id, SEL))objc_msgSend)(proxyClass, sel);
-                if (proxies.count) break;
-            }
-        }
-    }
-
-    void (^add)(id) = ^(id proxy) {
-        NSString *bundleID = WCProxyString(proxy, @"bundleIdentifier") ?: WCProxyString(proxy, @"applicationIdentifier");
-        NSString *container = WCProxyString(proxy, @"dataContainerURL");
-        NSString *name = WCProxyString(proxy, @"localizedName") ?: WCProxyString(proxy, @"itemName") ?: bundleID;
-        if (!bundleID.length || !container.length) return;
-        if (!WCIsWeChatBundle(bundleID, name)) return;
-        if ([seen containsObject:container]) return;
-        [seen addObject:container];
-        WCWeChatApp *app = [WCWeChatApp new];
-        app.bundleID = bundleID;
-        app.displayName = name;
-        app.containerPath = container;
-        [result addObject:app];
-    };
-
-    if (proxies.count) {
-        for (id proxy in proxies) add(proxy);
-    }
-
-    // 枚举不可用时至少保底主 App。
-    if (!result.count) {
-        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
-        SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
-        if (proxyClass && [proxyClass respondsToSelector:sel]) {
-            add(((id (*)(id, SEL, NSString *))objc_msgSend)(proxyClass, sel, @"com.tencent.xin"));
-        }
-    }
-
+    WCSandboxLog(@"LaunchServices 数据库：%lu 个 App，其中微信 %lu 个", (unsigned long)apps.count, (unsigned long)result.count);
     [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
         return [a.bundleID compare:b.bundleID];
     }];
@@ -1077,17 +825,3 @@ NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString 
     return result;
 }
 
-NSArray<NSString *> *WCExptDirectories(NSString **diagnostic) {
-    NSMutableString *log = [NSMutableString string];
-    NSString *container = WCPreferredContainer();
-    if (!container.length) container = WCWeChatDataContainer(&log);
-    if (!container) {
-        if (diagnostic) *diagnostic = log;
-        return @[];
-    }
-    NSString *inner = nil;
-    NSArray<NSString *> *dirs = WCExptDirectoriesInContainer(container, &inner);
-    if (inner.length) [log appendString:inner];
-    if (diagnostic) *diagnostic = log;
-    return dirs;
-}

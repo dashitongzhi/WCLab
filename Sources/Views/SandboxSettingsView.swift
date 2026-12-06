@@ -54,7 +54,7 @@ struct SandboxSettingsView: View {
             } header: {
                 Text("候选")
             } footer: {
-                Text("按顺序包含：手动指定、本次成功过的、签名里的、内置兜底。点一项即切换并重新检测。")
+                Text("按顺序包含：手动指定、本次成功过的、签名里的。点一项即切换并重新检测。")
             }
 
             Section {

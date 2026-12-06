@@ -95,6 +95,10 @@ struct BackupItem: Identifiable, Hashable {
     let path: String
     let sizeText: String
     let fileCount: Int
+    /// 备份来自哪个账号目录，旧备份没有记录。
+    let sourceDirectory: String?
+
+    var accountLabel: String? { sourceDirectory.map { AccountSpace(path: $0).hashLabel } }
 }
 
 struct OriginalKeySnapshot: Codable {
@@ -179,5 +183,6 @@ struct WeChatAppInfo: Identifiable, Hashable {
     var id: String { containerPath }
     /// 容器目录名就是 UUID。
     var uuid: String { (containerPath as NSString).lastPathComponent }
-    var label: String { "\(uuid) (\(bundleID))" }
+    /// 手动添加的目录只知道容器，不知道 Bundle ID，就用容器目录名代替。
+    var shortName: String { bundleID.isEmpty ? String(uuid.prefix(8)) : bundleID }
 }

@@ -427,7 +427,8 @@ static NSData *_Nullable WCPatchItemExptArgs(NSData *item, NSString *targetKey, 
 
 #pragma mark - 备份与安全落盘
 
-static NSString *_Nullable WCLabBackupFiles(NSData *keyData, NSData *itemData, NSMutableString *log) {
+/// 备份目录里另存一份来源账号目录（WCExptBackupSourceFile），多账号时还原能写回原账号。
+static NSString *_Nullable WCLabBackupFiles(NSString *dir, NSData *keyData, NSData *itemData, NSMutableString *log) {
     NSString *root = [WCExptStore backupRoot];
     NSDateFormatter *fmt = [NSDateFormatter new];
     fmt.dateFormat = @"yyyyMMdd-HHmmss";
@@ -454,6 +455,8 @@ static NSString *_Nullable WCLabBackupFiles(NSData *keyData, NSData *itemData, N
         [log appendString:@"写入备份文件失败\n"];
         return nil;
     }
+    [dir writeToFile:[folder stringByAppendingPathComponent:WCExptBackupSourceFile]
+          atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
     // 清理过旧备份，保留最近 kMaxBackups 份
     NSArray<NSString *> *all = [[fm contentsOfDirectoryAtPath:root error:nil]
@@ -473,7 +476,7 @@ static BOOL WCLabAtomicWritePair(NSString *dir,
                                  NSData *_Nullable newItemData,
                                  NSString *_Nullable *_Nullable outBackupName,
                                  NSMutableString *log) {
-    NSString *stamp = WCLabBackupFiles(origKeyData, origItemData, log);
+    NSString *stamp = WCLabBackupFiles(dir, origKeyData, origItemData, log);
     if (!stamp) return NO;
     if (outBackupName) *outBackupName = stamp;
 
@@ -1069,7 +1072,7 @@ static BOOL WCLabAtomicWritePair(NSString *dir,
         if (outLog) *outLog = @"无法读取 exptappkey.cache 或 exptappitem.cache";
         return nil;
     }
-    NSString *stamp = WCLabBackupFiles(keyData, itemData, log);
+    NSString *stamp = WCLabBackupFiles(dir, keyData, itemData, log);
     if (outLog) *outLog = log;
     return stamp;
 }

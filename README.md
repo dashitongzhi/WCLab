@@ -31,7 +31,7 @@
 
 支持 **iOS 27.3 beta 1 及以下**，iOS 26.x 需要 alt flags。基于 [worse_query](https://github.com/forcequitOS/worse_query)，能否访问微信容器以“关于 → App Group → 运行沙盒自检”的结果为准。
 
-签名所用的证书和描述文件必须提供至少一个可用的 App Group。App 运行时读取实际签名里的 Group，内置 `group.com.huami.wclab` 和 `group.com.huami.gestultx` 两个候选，签名工具改写了 Group 时可以在“关于 → App Group”里手动指定。发布的 IPA 用 ad-hoc 签名嵌入这些 entitlements，方便 SideStore、AltStore 重签时识别。
+签名所用的证书和描述文件必须提供至少一个可用的 App Group。App 运行时读取实际签名里的 Group，签名工具改写了 Group 时可以在“关于 → App Group”里手动指定。发布的 IPA 用 ad-hoc 签名嵌入这些 entitlements，方便 SideStore、AltStore 重签时识别。
 
 如果签名时提示描述文件不允许某个 Group，把 `WCLab.entitlements` 里对应的那行删掉即可。
 

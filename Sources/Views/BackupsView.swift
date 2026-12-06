@@ -40,7 +40,8 @@ struct BackupsView: View {
                                 .fontWeight(.medium)
                             Spacer()
                         }
-                        Text("\(item.fileCount) 个文件 · \(item.sizeText)")
+                        Text([item.accountLabel.map { "账号 \($0)" }, "\(item.fileCount) 个文件", item.sizeText]
+                                .compactMap { $0 }.joined(separator: " · "))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
@@ -82,7 +83,7 @@ struct BackupsView: View {
                 restoring = nil
             }
         } message: {
-            Text("将把备份中的缓存文件写回微信 mmexpt 目录，请确认微信已彻底退出后台。")
+            Text("将把备份中的缓存文件写回\(restoring?.accountLabel.map { "账号 \($0) 的" } ?? "")微信 mmexpt 目录，请确认微信已彻底退出后台。")
         }
         .alert("清空全部备份？", isPresented: $asksClearAll) {
             Button("取消", role: .cancel) {}

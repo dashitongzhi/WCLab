@@ -147,8 +147,8 @@ final class WCLabStore: ObservableObject {
             hasExtractedDir: true
         )
         backups = [
-            BackupItem(name: "20261206-162015", path: "/tmp/b1", sizeText: "328.4 KB", fileCount: 2),
-            BackupItem(name: "20261206-154208", path: "/tmp/b2", sizeText: "326.1 KB", fileCount: 2)
+            BackupItem(name: "20261206-162015", path: "/tmp/b1", sizeText: "328.4 KB", fileCount: 2, sourceDirectory: acc.path),
+            BackupItem(name: "20261206-154208", path: "/tmp/b2", sizeText: "326.1 KB", fileCount: 2, sourceDirectory: acc2.path)
         ]
         activityLogs = [
             "[16:20:15] 写入 clicfg_ios26_redesign_enabled = 1 并校验通过",
@@ -183,7 +183,7 @@ final class WCLabStore: ObservableObject {
            let saved = try? JSONDecoder().decode(FeatureCatalog.self, from: data), !saved.features.isEmpty {
             catalog = saved
         }
-        for legacy in ["wclab.remoteDesc", "wclab.remoteFeatures"] {
+        for legacy in ["wclab.remoteDesc", "wclab.remoteFeatures", "wclab.knownContainers"] {
             defaults.removeObject(forKey: legacy)
         }
         // 清掉旧版按 hashValue 存的快照，它们重启后已经对不上任何目录。
@@ -258,12 +258,26 @@ final class WCLabStore: ObservableObject {
                               bundleID: $0.bundleID,
                               displayName: $0.displayName)
             }
-            let savedPath = self.defaults.string(forKey: self.kContainerPath)
-            let chosen = apps.first { $0.containerPath == savedPath } ?? apps.first
-            if let chosen { WCSetPreferredContainer(chosen.containerPath) }
 
-            var containerDiag: NSString?
-            let container = chosen?.containerPath ?? WCWeChatDataContainer(&containerDiag)
+            // 优先用上次选的；它没有账号时换一个有账号的，不停在没登录过的新微信上。
+            let savedPath = self.defaults.string(forKey: self.kContainerPath)
+            var chosen = apps.first { $0.containerPath == savedPath } ?? apps.first
+            var dirs: [String] = []
+            if let first = chosen {
+                dirs = WCExptDirectoriesInContainer(first.containerPath, nil)
+                if dirs.isEmpty {
+                    for app in apps where app != first {
+                        let found = WCExptDirectoriesInContainer(app.containerPath, nil)
+                        if !found.isEmpty {
+                            chosen = app
+                            dirs = found
+                            break
+                        }
+                    }
+                }
+            }
+            if let chosen { WCSetPreferredContainer(chosen.containerPath) }
+            let container = chosen?.containerPath
 
             // 只对真实容器申请扩展：父目录不是注册容器，containermanagerd 不会签发 token。
             var grantMethod: NSString?
@@ -276,8 +290,6 @@ final class WCLabStore: ObservableObject {
                 }
             }
 
-            var exptDiag: NSString?
-            let dirs = WCExptDirectories(&exptDiag)
             let hotStatus = container.map { WCLabHotUpdate.inspect(inContainer: $0) }
 
             await MainActor.run {
@@ -299,15 +311,11 @@ final class WCLabStore: ObservableObject {
                 if let hs = hotStatus { self.applyHotUpdate(hs) }
                 self.refreshCacheLockState()
                 self.appendLog("环境检测 v\(self.appVersion)：\(self.sandboxStatusText)，微信容器\(container == nil ? "未定位" : "已定位")，找到 \(self.accounts.count) 个账号目录")
+                for app in apps {
+                    self.appendLog("微信：\(app.bundleID.isEmpty ? "Bundle ID 未知" : app.bundleID) → \(app.uuid)")
+                }
                 if !canGrant {
                     self.appendLog("容器授权失败：\(grantMethod as String? ?? "未知原因")")
-                }
-                if dirs.isEmpty, let exptDiag {
-                    let tail = (exptDiag as String)
-                        .split(separator: "\n", omittingEmptySubsequences: true)
-                        .suffix(6)
-                        .joined(separator: " / ")
-                    self.appendLog("扫描诊断：\(tail)")
                 }
                 if showError && !canGrant {
                     self.message = "沙盒访问不可用（\(grantMethod as String? ?? "系统不支持或缺少 App Group")）。"
@@ -345,8 +353,10 @@ final class WCLabStore: ObservableObject {
 
     /// 解锁并让微信恢复正常写入（已在内存里的实验表会在微信下次写回时带上我们改的值）。
     func unlockCache() {
-        guard let dir = displayDirectory else { return }
-        let ok = WCSetCacheFilesLocked(dir, false)
+        let dirs = targetDirectories
+        guard !dirs.isEmpty else { return }
+        // 「全部账号」时每个账号都要解锁，不然只有第一个能恢复同步。
+        let ok = dirs.map { WCSetCacheFilesLocked($0, false) }.allSatisfy { $0 }
         if ok { cacheLocked = false }
         appendLog(ok ? "已解锁缓存文件，微信可以正常写回实验表" : "解锁失败")
         if !ok { message = "解锁失败，请重试。" }
@@ -378,10 +388,24 @@ final class WCLabStore: ObservableObject {
             let ok = handle >= 0
             await MainActor.run {
                 if ok {
-                    if !self.accounts.contains(where: { $0.path == path }) {
+                    let container = path.range(of: #"^.*/Data/Application/[0-9A-Fa-f-]{36}"#, options: .regularExpression).map { String(path[$0]) }
+                    if let container, container != self.containerPath {
+                        // 别的容器里的目录：切过去，不和当前容器的账号混在一起。
+                        self.accounts = [AccountSpace(path: path)]
+                    } else if !self.accounts.contains(where: { $0.path == path }) {
                         self.accounts.append(AccountSpace(path: path))
                     }
                     self.selectedAccountPath = path
+                    // 目录在 .../Data/Application/<UUID>/ 下面，顺带把容器定位上并记住，下次启动直接用。
+                    if let container {
+                        self.containerPath = container
+                        self.selectedContainerPath = container
+                        WCSetPreferredContainer(container)
+                        self.defaults.set(container, forKey: self.kContainerPath)
+                        if !self.wechatApps.contains(where: { $0.containerPath == container }) {
+                            self.wechatApps.append(WeChatAppInfo(containerPath: container, bundleID: "", displayName: "微信"))
+                        }
+                    }
                     self.appendLog("手动添加实验目录：\(path)")
                 } else {
                     self.message = "目录打不开（\(method as String? ?? "未知原因")）。"
@@ -981,32 +1005,45 @@ final class WCLabStore: ObservableObject {
                 return acc + sz
             }
             let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
-            return BackupItem(name: name, path: folder, sizeText: sizeStr, fileCount: files.count)
+            return BackupItem(
+                name: name,
+                path: folder,
+                sizeText: sizeStr,
+                fileCount: files.filter { $0.hasSuffix(".cache") }.count,
+                sourceDirectory: WCExptStore.sourceDirectory(ofBackup: name)
+            )
         }
     }
 
+    /// 「全部账号」时每个账号各备份一份。
     func createManualBackup() {
-        guard let dir = displayDirectory else {
+        let dirs = targetDirectories
+        guard !dirs.isEmpty else {
             message = "请先定位微信账号目录。"
             return
         }
         runTask {
-            var log: NSString?
-            let stamp = WCLabExptEngine.createManualBackup(forDirectory: dir, log: &log)
+            var stamps: [String] = []
+            var failure: String?
+            for dir in dirs {
+                var log: NSString?
+                if let stamp = WCLabExptEngine.createManualBackup(forDirectory: dir, log: &log) {
+                    stamps.append(stamp)
+                } else if failure == nil {
+                    failure = log as String? ?? "备份失败。"
+                }
+            }
             await MainActor.run {
                 self.refreshBackups()
-                if let stamp {
-                    self.appendLog(log as String? ?? "备份成功：\(stamp)")
-                    self.message = "已创建备份 \(stamp)。"
-                } else {
-                    self.message = log as String? ?? "备份失败。"
-                }
+                self.appendLog("手动备份：成功 \(stamps.count)/\(dirs.count) 个账号")
+                self.message = failure ?? "已备份 \(stamps.count) 个账号。"
             }
         }
     }
 
+    /// 写回备份记录的来源账号；旧备份没有记录时写回当前账号。
     func restoreBackup(_ backup: BackupItem) {
-        guard let dir = displayDirectory else {
+        guard let dir = backup.sourceDirectory ?? displayDirectory else {
             message = "请先定位微信账号目录。"
             return
         }
@@ -1021,7 +1058,7 @@ final class WCLabStore: ObservableObject {
                 if ok {
                     self.appliedSource = "备份还原"
                     self.defaults.set(self.appliedSource, forKey: self.kAppliedSource)
-                    self.message = "已还原至备份 \(backup.name)，重启微信生效。"
+                    self.message = "已把备份 \(backup.name) 还原到账号 \(AccountSpace(path: dir).hashLabel)，重启微信生效。"
                 } else {
                     self.message = diag as String? ?? "还原失败。"
                 }
