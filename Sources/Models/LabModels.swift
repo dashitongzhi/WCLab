@@ -186,3 +186,78 @@ struct WeChatAppInfo: Identifiable, Hashable {
     /// 手动添加的目录只知道容器，不知道 Bundle ID，就用容器目录名代替。
     var shortName: String { bundleID.isEmpty ? String(uuid.prefix(8)) : bundleID }
 }
+
+/// 首页右上角加号菜单里的一项。id 是微信 -[NewMainFrameRightTopMenuBtn reloadAllItems] 里的编号。
+struct TopMenuEntry: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let symbol: String
+    /// 只有满足条件时微信才会生成这一项，配了也可能不显示。
+    var note: String?
+
+    var configKey: String { "TopRightMenu\(id)" }
+
+    static let all: [TopMenuEntry] = [
+        TopMenuEntry(id: "2", title: "发起群聊", symbol: "bubble.left.and.bubble.right"),
+        TopMenuEntry(id: "1", title: "添加朋友", symbol: "person.badge.plus"),
+        TopMenuEntry(id: "10", title: "扫一扫", symbol: "qrcode.viewfinder"),
+        TopMenuEntry(id: "20", title: "收付款", symbol: "yensign.circle", note: "仅大陆钱包"),
+        TopMenuEntry(id: "4", title: "视频通话", symbol: "video", note: "没开视频入口时是语音通话"),
+        TopMenuEntry(id: "9", title: "我的二维码", symbol: "qrcode"),
+        TopMenuEntry(id: "6", title: "我的收藏", symbol: "star"),
+        TopMenuEntry(id: "11", title: "朋友圈", symbol: "camera.aperture"),
+        TopMenuEntry(id: "5", title: "我的相册", symbol: "photo"),
+        TopMenuEntry(id: "7", title: "支付", symbol: "creditcard"),
+        TopMenuEntry(id: "8", title: "表情商店", symbol: "face.smiling"),
+        TopMenuEntry(id: "25", title: "写笔记", symbol: "square.and.pencil", note: "笔记入口实验开着时会多出一个"),
+        TopMenuEntry(id: "17", title: "群发助手", symbol: "paperplane"),
+        TopMenuEntry(id: "19", title: "面对面建群", symbol: "person.3"),
+        TopMenuEntry(id: "18", title: "雷达加朋友", symbol: "dot.radiowaves.left.and.right"),
+        TopMenuEntry(id: "13", title: "摇一摇", symbol: "iphone.radiowaves.left.and.right"),
+        TopMenuEntry(id: "14", title: "附近的人", symbol: "location"),
+        TopMenuEntry(id: "12", title: "游戏", symbol: "gamecontroller"),
+    ]
+
+    static func entry(_ id: String) -> TopMenuEntry? { all.first { $0.id == id } }
+
+    /// 微信没有任何配置时的默认顺序（showRightTopMenuBtn 里写死的）。
+    static let defaultOrder = ["2", "1", "10", "4"]
+
+    /// 按微信的规则算出当前显示顺序：
+    /// 先看每项单独的 TopRightMenu<id>，按 order 从小到大；一项都没有时用旧的 TopRightMenus 列表顺序。
+    static func currentOrder(_ items: [String: String]) -> [String] {
+        let configured: [(id: String, order: Int64)] = all.compactMap { entry in
+            guard let value = items[entry.configKey], value.contains("<Menu") else { return nil }
+            return (entry.id, attribute("order", in: value).flatMap(Int64.init) ?? 0)
+        }
+        if !configured.isEmpty {
+            return configured.sorted { $0.order < $1.order }.map(\.id)
+        }
+        if let legacy = items["TopRightMenus"] {
+            let ids = matches(of: #"id\s*=\s*"(\d+)""#, in: legacy).filter { entry($0) != nil }
+            if !ids.isEmpty { return ids }
+        }
+        return defaultOrder
+    }
+
+    /// 改写成指定 order；原来有配置时保留 shownew、seq 等属性，避免冒出红点。
+    static func configValue(id: String, order: Int, existing: String?) -> String {
+        if let existing, existing.contains("<Menu") {
+            if attribute("order", in: existing) != nil {
+                return existing.replacingOccurrences(of: #"order\s*=\s*"[^"]*""#, with: "order=\"\(order)\"", options: .regularExpression)
+            }
+            return existing.replacingOccurrences(of: #"\s*/>\s*$"#, with: " order=\"\(order)\"/>", options: .regularExpression)
+        }
+        return "<Menu id=\"\(id)\" shownew=\"0\" seq=\"0\" order=\"\(order)\"/>"
+    }
+
+    private static func attribute(_ name: String, in xml: String) -> String? {
+        matches(of: name + #"\s*=\s*"([^"]*)""#, in: xml).first
+    }
+
+    private static func matches(of pattern: String, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }
+    }
+}

@@ -6,4 +6,4 @@
 #import "Core/WCLabCrypto.h"
 #import "Core/WCLabExptEngine.h"
 #import "Core/WCLabHotUpdate.h"
-#import "Core/WCLabCallKit.h"
+#import "Core/WCLabDynaCfg.h"

@@ -43,8 +43,8 @@ final class WCLabStore: ObservableObject {
     @Published var activityLogs: [String] = []
     @Published var message: String?
     @Published var lockAfterWrite: Bool = false
-    /// 第一个账号的 CallKit 配置状态，读不到为 nil。
-    @Published var callKitState: WCLabCallKitState?
+    /// 第一个账号的动态配置，读不到为 nil。
+    @Published var dynaCfg: WCLabDynaCfg?
     @Published var cacheLocked: Bool = false
 
     private let defaults = UserDefaults.standard
@@ -491,58 +491,154 @@ final class WCLabStore: ObservableObject {
             }
             if refreshBackupList { self.refreshBackups() }
         }
-        let callKit = WCLabCallKit.state(forExptDirectory: dir)
-        await MainActor.run { self.callKitState = callKit }
+        let cfg = WCLabDynaCfg.load(forExptDirectory: dir)
+        await MainActor.run { self.dynaCfg = cfg }
     }
 
-    // MARK: - CallKit（动态配置 VoipUseCallKitSwitch）
+    // MARK: - 动态配置
 
-    private nonisolated func callKitOriginalKey(_ dir: String) -> String { "wclab.callkit.orig.\(dir)" }
     private nonisolated static let absentMarker = "__absent__"
     private nonisolated static let noFileMarker = "__nofile__"
+    private nonisolated static let callKitKey = "VoipUseCallKitSwitch"
+    private nonisolated func callKitOriginalKey(_ dir: String) -> String { "wclab.callkit.orig.\(dir)" }
+    private nonisolated func topMenuOriginalKey(_ dir: String) -> String { "wclab.topmenu.orig.\(dir)" }
+
+    /// split 在 xml 之后加载，同名时以 split 为准。
+    var dynaCfgItems: [String: String] {
+        guard let cfg = dynaCfg else { return [:] }
+        return cfg.xmlItems.merging(cfg.splitItems) { $1 }
+    }
+
+    /// 微信要求 VoipUseCallKitSwitch == 0 才走 CallKit，没下发按 1（关）处理。
+    var callKitEnabled: Bool {
+        guard let value = dynaCfgItems[Self.callKitKey]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !value.isEmpty && Int(value) == 0
+    }
+
+    var topMenuOrder: [String] { TopMenuEntry.currentOrder(dynaCfgItems) }
+
+    var topMenuModified: Bool {
+        targetDirectories.contains { UserDefaults.standard.dictionary(forKey: topMenuOriginalKey($0)) != nil }
+    }
+
+    /// 写完后重新读第一个账号的动态配置。
+    private nonisolated func finishDynaCfgWrite(_ dirs: [String], succeeded: Int, failure: String?, log: String) async {
+        let cfg = WCLabDynaCfg.load(forExptDirectory: dirs[0])
+        await MainActor.run {
+            self.dynaCfg = cfg
+            self.appendLog("\(log)：成功 \(succeeded)/\(dirs.count) 个账号")
+            if let failure { self.message = failure }
+        }
+    }
 
     /// 打开：两个文件都写成 0；关闭：按第一次打开前记下的原值还原。
     func setCallKit(enabled: Bool) {
         let dirs = targetDirectories
         guard !dirs.isEmpty, !isBusy else { return }
         let shouldLock = enabled && lockAfterWrite
+        let key = Self.callKitKey
         runTask {
             var succeeded = 0
             var failure: String?
             for dir in dirs {
-                let key = self.callKitOriginalKey(dir)
+                let recordKey = self.callKitOriginalKey(dir)
                 var ok: Bool
                 var error: NSString?
                 if enabled {
-                    if UserDefaults.standard.dictionary(forKey: key) == nil, let state = WCLabCallKit.state(forExptDirectory: dir) {
+                    if UserDefaults.standard.dictionary(forKey: recordKey) == nil, let cfg = WCLabDynaCfg.load(forExptDirectory: dir) {
                         UserDefaults.standard.set([
-                            "xml": state.xmlExists ? (state.xmlValue ?? Self.absentMarker) : Self.noFileMarker,
-                            "split": state.splitValue ?? Self.absentMarker,
-                        ], forKey: key)
+                            "xml": cfg.xmlExists ? (cfg.xmlItems[key] ?? Self.absentMarker) : Self.noFileMarker,
+                            "split": cfg.splitItems[key] ?? Self.absentMarker,
+                        ], forKey: recordKey)
                     }
-                    ok = WCLabCallKit.writeXmlValue("0", splitValue: "0", forExptDirectory: dir, lock: shouldLock, error: &error)
+                    ok = WCLabDynaCfg.writeXmlItems([key: "0"], splitItems: [key: "0"], forExptDirectory: dir, lock: shouldLock, error: &error)
                 } else {
-                    let original = UserDefaults.standard.dictionary(forKey: key) as? [String: String]
-                    let xml = original?["xml"].flatMap { $0 == Self.absentMarker ? nil : $0 }
-                    let split = original?["split"].flatMap { $0 == Self.absentMarker ? nil : $0 }
-                    // 没有记录时按微信默认的 1（关）写回。
-                    ok = WCLabCallKit.writeXmlValue(original == nil ? "1" : (xml == Self.noFileMarker ? nil : xml),
-                                                    splitValue: original == nil ? nil : split,
+                    let original = UserDefaults.standard.dictionary(forKey: recordKey) as? [String: String]
+                    let xml = original?["xml"] ?? "1"  // 没有记录时按微信默认的 1（关）写回
+                    let split = original?["split"] ?? Self.absentMarker
+                    let restored: (String) -> Any = { [Self.absentMarker, Self.noFileMarker].contains($0) ? NSNull() : $0 as Any }
+                    ok = WCLabDynaCfg.writeXmlItems([key: restored(xml)], splitItems: [key: restored(split)],
                                                     forExptDirectory: dir, lock: false, error: &error)
-                    // 原本没有 dynacfg.xml 就删掉 WCLab 新建的那个。
-                    if ok, xml == Self.noFileMarker {
-                        ok = WCLabCallKit.removeXml(forExptDirectory: dir, error: &error)
+                    // 原本没有 dynacfg.xml，且里面已经没有别的项，就删掉 WCLab 新建的那个。
+                    if ok, xml == Self.noFileMarker, WCLabDynaCfg.load(forExptDirectory: dir)?.xmlItems.isEmpty == true {
+                        ok = WCLabDynaCfg.removeXml(forExptDirectory: dir, error: &error)
                     }
-                    if ok { UserDefaults.standard.removeObject(forKey: key) }
+                    if ok { UserDefaults.standard.removeObject(forKey: recordKey) }
                 }
                 if ok { succeeded += 1 } else if failure == nil { failure = error as String? }
             }
-            let state = WCLabCallKit.state(forExptDirectory: dirs[0])
-            await MainActor.run {
-                self.callKitState = state
-                self.appendLog("\(enabled ? "开启" : "关闭") CallKit：成功 \(succeeded)/\(dirs.count) 个账号，xml=\(state?.xmlValue ?? "无") split=\(state?.splitValue ?? "无")")
-                if let failure { self.message = failure }
+            await self.finishDynaCfgWrite(dirs, succeeded: succeeded, failure: failure, log: "\(enabled ? "开启" : "关闭") CallKit")
+        }
+    }
+
+    /// 按 order 写入首页加号菜单：显示的项 order 依次为 100、200…，不显示的项删掉配置。
+    /// 第一次写之前记下所有 TopRightMenu 开头的原值，用来还原。
+    func saveTopMenu(order: [String]) {
+        let dirs = targetDirectories
+        guard !dirs.isEmpty, !order.isEmpty, !isBusy else { return }
+        let shouldLock = lockAfterWrite
+        runTask {
+            var succeeded = 0
+            var failure: String?
+            for dir in dirs {
+                guard let cfg = WCLabDynaCfg.load(forExptDirectory: dir) else { failure = failure ?? "找不到账号目录"; continue }
+                let recordKey = self.topMenuOriginalKey(dir)
+                if UserDefaults.standard.dictionary(forKey: recordKey) == nil {
+                    UserDefaults.standard.set([
+                        "xml": cfg.xmlItems.filter { $0.key.hasPrefix("TopRightMenu") },
+                        "split": cfg.splitItems.filter { $0.key.hasPrefix("TopRightMenu") },
+                    ], forKey: recordKey)
+                }
+                let current = cfg.xmlItems.merging(cfg.splitItems) { $1 }
+                var items: [String: Any] = [:]
+                for entry in TopMenuEntry.all {
+                    if let index = order.firstIndex(of: entry.id) {
+                        items[entry.configKey] = TopMenuEntry.configValue(id: entry.id, order: (index + 1) * 100, existing: current[entry.configKey])
+                    } else {
+                        items[entry.configKey] = NSNull()
+                    }
+                }
+                let splitItems = items.filter { cfg.splitItems[$0.key] != nil }
+                var error: NSString?
+                if WCLabDynaCfg.writeXmlItems(items, splitItems: splitItems, forExptDirectory: dir, lock: shouldLock, error: &error) {
+                    succeeded += 1
+                } else if failure == nil {
+                    failure = error as String?
+                }
             }
+            let names = order.compactMap { TopMenuEntry.entry($0)?.title }.joined(separator: "、")
+            await self.finishDynaCfgWrite(dirs, succeeded: succeeded, failure: failure, log: "加号菜单改为 \(names)")
+        }
+    }
+
+    /// 还原成第一次修改前的 TopRightMenu 配置。
+    func restoreTopMenu() {
+        let dirs = targetDirectories
+        guard !dirs.isEmpty, !isBusy else { return }
+        runTask {
+            var succeeded = 0
+            var failure: String?
+            for dir in dirs {
+                let recordKey = self.topMenuOriginalKey(dir)
+                guard let original = UserDefaults.standard.dictionary(forKey: recordKey),
+                      let cfg = WCLabDynaCfg.load(forExptDirectory: dir) else { succeeded += 1; continue }
+                let restore: ([String: String], [String: String]) -> [String: Any] = { now, before in
+                    var items: [String: Any] = [:]
+                    for key in now.keys where key.hasPrefix("TopRightMenu") { items[key] = NSNull() }
+                    for (key, value) in before { items[key] = value }
+                    return items
+                }
+                let xml = restore(cfg.xmlItems, original["xml"] as? [String: String] ?? [:])
+                let split = restore(cfg.splitItems, original["split"] as? [String: String] ?? [:])
+                var error: NSString?
+                if WCLabDynaCfg.writeXmlItems(xml, splitItems: split, forExptDirectory: dir, lock: false, error: &error) {
+                    UserDefaults.standard.removeObject(forKey: recordKey)
+                    succeeded += 1
+                } else if failure == nil {
+                    failure = error as String?
+                }
+            }
+            await self.finishDynaCfgWrite(dirs, succeeded: succeeded, failure: failure, log: "还原加号菜单")
         }
     }
 

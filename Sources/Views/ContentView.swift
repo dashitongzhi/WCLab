@@ -178,19 +178,24 @@ struct ContentView: View {
             }
 
             Section {
-                Toggle("CallKit 来电界面", isOn: Binding(
-                    get: { store.callKitState?.enabled ?? false },
-                    set: { store.setCallKit(enabled: $0) }
-                ))
-                .disabled(!store.sandboxReady || store.isBusy || store.callKitState == nil)
-                if let state = store.callKitState {
-                    LabeledContent("dynacfg.xml", value: state.xmlExists ? (state.xmlValue ?? "无此项") : "没有，打开时新建")
-                    LabeledContent("DynaCfg_split", value: state.splitExists ? (state.splitValue ?? "无此项") : "文件不存在")
+                NavigationLink {
+                    TopMenuOrderView()
+                } label: {
+                    Label("加号菜单", systemImage: "plus.circle")
                 }
+                .disabled(!store.sandboxReady || store.isBusy || store.dynaCfg == nil)
+
+                Toggle(isOn: Binding(
+                    get: { store.callKitEnabled },
+                    set: { store.setCallKit(enabled: $0) }
+                )) {
+                    Label("CallKit 来电界面", systemImage: "phone")
+                }
+                .disabled(!store.sandboxReady || store.isBusy || store.dynaCfg == nil)
             } header: {
-                Text("系统通话")
+                Text("动态配置")
             } footer: {
-                Text("改的是微信动态配置里的 VoipUseCallKitSwitch，值为 0 才会用系统来电界面。还要在微信「设置 → 新消息通知」里打开语音和视频通话提醒。\n微信刷新动态配置后可能改回去，开着写入后锁定能挡住写盘。")
+                Text("改的是微信的 dynacfg.xml，服务端下发新配置时会被覆盖，开着写入后锁定能挡住。\nCallKit 要 VoipUseCallKitSwitch 为 0，还要在微信「设置 → 新消息通知」里打开语音和视频通话提醒。")
             }
 
             Section("精选实验") {
@@ -293,6 +298,96 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .disabled(store.isBusy)
+    }
+}
+
+// MARK: - 加号菜单
+
+struct TopMenuOrderView: View {
+    @EnvironmentObject private var store: WCLabStore
+    @State private var shown: [String] = []
+
+    private var hidden: [TopMenuEntry] {
+        TopMenuEntry.all.filter { !shown.contains($0.id) }
+    }
+
+    private var changed: Bool { shown != store.topMenuOrder }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(shown, id: \.self) { id in
+                    if let entry = TopMenuEntry.entry(id) {
+                        row(entry)
+                    }
+                }
+                .onMove { shown.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { offsets in
+                    guard shown.count > offsets.count else { return }
+                    shown.remove(atOffsets: offsets)
+                }
+            } header: {
+                Text("显示")
+            } footer: {
+                Text("拖动调整顺序，点减号移到下面，至少留一项。")
+            }
+
+            if !hidden.isEmpty {
+                Section("不显示") {
+                    ForEach(hidden) { entry in
+                        Button {
+                            shown.append(entry.id)
+                        } label: {
+                            HStack {
+                                row(entry)
+                                Spacer(minLength: 8)
+                                Image(systemName: "plus.circle.fill")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .foregroundStyle(Color(uiColor: .label))
+                    }
+                }
+            }
+
+            Section {
+                Button("写入") { store.saveTopMenu(order: shown) }
+                    .disabled(!changed || store.isBusy)
+                if store.topMenuModified {
+                    Button("还原", role: .destructive) { store.restoreTopMenu() }
+                        .disabled(store.isBusy)
+                }
+            } footer: {
+                Text("写入前先彻底退出微信，重新打开后生效。\n收付款在部分账号会被微信自动补到最后。")
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("加号菜单")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if store.showsActivity { ProgressView() }
+            }
+        }
+        // 进来时和写入、还原后都按微信当前的配置刷新。
+        .task(id: store.topMenuOrder) {
+            shown = store.topMenuOrder
+        }
+    }
+
+    private func row(_ entry: TopMenuEntry) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title)
+                if let note = entry.note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: entry.symbol)
+        }
     }
 }
 

@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		04458F83624D0F6C4EF3BB33 /* worse_query.m in Sources */ = {isa = PBXBuildFile; fileRef = 9E29F30E51A3D5D2558D3758 /* worse_query.m */; };
 		152D51A169EDEE0988D50141 /* WCLab-GPL-3.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9E5297A103BB224294AFE5BD /* WCLab-GPL-3.0.txt */; };
-		2B709F9902D18FE6D276FD1E /* WCLabCallKit.m in Sources */ = {isa = PBXBuildFile; fileRef = 0C0D9E4E7C2A5353B57EAE0A /* WCLabCallKit.m */; };
 		2E9AF49FD13738227B1BA2A6 /* WCLabExptEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = E77CA062A97C1DE84B82437F /* WCLabExptEngine.m */; };
 		32BF71990A62534361F8E18E /* KeyExplorerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 450164D713CD858B02285B4D /* KeyExplorerView.swift */; };
 		37FA225EFFCF8D52B53D8391 /* SandboxSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFF66335F620357121B52437 /* SandboxSettingsView.swift */; };
@@ -24,6 +23,7 @@
 		7A4996FC522F6BF2D7D6BFAF /* WCLabApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D85DB00E64CFD7199E33E48 /* WCLabApp.swift */; };
 		7B7BD180B47EED8D90A11ADB /* ExptStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 605DC4B629B31170CE2C25BE /* ExptStore.m */; };
 		86165644C58060A3EBD66C49 /* DocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D2F478730B3689D24912214 /* DocumentPicker.swift */; };
+		A632C7BFDC1C884BA3B481FA /* WCLabDynaCfg.m in Sources */ = {isa = PBXBuildFile; fileRef = 9BCA076C15863D108C7B5896 /* WCLabDynaCfg.m */; };
 		B8EBED91E3A0F0617E0A62C7 /* BackupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400007B10A26C0D7E6F97E0E /* BackupsView.swift */; };
 		C15ADE276E78C70642D56495 /* WCLabStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2B0EA7360F8E21784C27FA7 /* WCLabStore.swift */; };
 		E9C3C4C56CF3C6EB9CEEB064 /* WCLabCrypto.m in Sources */ = {isa = PBXBuildFile; fileRef = 8AAE68BDA1C9E3F332273BDB /* WCLabCrypto.m */; };
@@ -31,10 +31,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		0C0D9E4E7C2A5353B57EAE0A /* WCLabCallKit.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WCLabCallKit.m; sourceTree = "<group>"; };
 		0D85DB00E64CFD7199E33E48 /* WCLabApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WCLabApp.swift; sourceTree = "<group>"; };
-		1F23B9D2834602C96C99FD85 /* WCLabCallKit.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WCLabCallKit.h; sourceTree = "<group>"; };
 		2A2E84633729867ADBEF5329 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		30965D02A2594E6B474428D8 /* WCLabDynaCfg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WCLabDynaCfg.h; sourceTree = "<group>"; };
 		400007B10A26C0D7E6F97E0E /* BackupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupsView.swift; sourceTree = "<group>"; };
 		40CE9C9BCDC7E6F83EBF78E7 /* AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
 		450164D713CD858B02285B4D /* KeyExplorerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyExplorerView.swift; sourceTree = "<group>"; };
@@ -52,6 +51,7 @@
 		9373EEBC484A7585A4432160 /* ExptStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ExptStore.h; sourceTree = "<group>"; };
 		95471008DB097877C586CFEE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		98B7566C6323C001E0445752 /* WCLab.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WCLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9BCA076C15863D108C7B5896 /* WCLabDynaCfg.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WCLabDynaCfg.m; sourceTree = "<group>"; };
 		9E29F30E51A3D5D2558D3758 /* worse_query.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = worse_query.m; sourceTree = "<group>"; };
 		9E5297A103BB224294AFE5BD /* WCLab-GPL-3.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "WCLab-GPL-3.0.txt"; sourceTree = "<group>"; };
 		AFF66335F620357121B52437 /* SandboxSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxSettingsView.swift; sourceTree = "<group>"; };
@@ -80,10 +80,10 @@
 			children = (
 				9373EEBC484A7585A4432160 /* ExptStore.h */,
 				605DC4B629B31170CE2C25BE /* ExptStore.m */,
-				1F23B9D2834602C96C99FD85 /* WCLabCallKit.h */,
-				0C0D9E4E7C2A5353B57EAE0A /* WCLabCallKit.m */,
 				B04D303757F7C674AD6DC02A /* WCLabCrypto.h */,
 				8AAE68BDA1C9E3F332273BDB /* WCLabCrypto.m */,
+				30965D02A2594E6B474428D8 /* WCLabDynaCfg.h */,
+				9BCA076C15863D108C7B5896 /* WCLabDynaCfg.m */,
 				C1B5824C4E8E3DCB78975304 /* WCLabExptEngine.h */,
 				E77CA062A97C1DE84B82437F /* WCLabExptEngine.m */,
 				BC41DD39701C5312DC86F3E6 /* WCLabHotUpdate.h */,
@@ -241,8 +241,8 @@
 				413F9D1A72FD94F74DCA04FF /* WCLSDatabase.m in Sources */,
 				5075C8B195D2DDED030534A1 /* WCLSParser.m in Sources */,
 				7A4996FC522F6BF2D7D6BFAF /* WCLabApp.swift in Sources */,
-				2B709F9902D18FE6D276FD1E /* WCLabCallKit.m in Sources */,
 				E9C3C4C56CF3C6EB9CEEB064 /* WCLabCrypto.m in Sources */,
+				A632C7BFDC1C884BA3B481FA /* WCLabDynaCfg.m in Sources */,
 				2E9AF49FD13738227B1BA2A6 /* WCLabExptEngine.m in Sources */,
 				54C01EEB649E7DD032B9CC10 /* WCLabHotUpdate.m in Sources */,
 				C15ADE276E78C70642D56495 /* WCLabStore.swift in Sources */,
