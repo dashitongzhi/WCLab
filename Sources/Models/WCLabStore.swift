@@ -43,6 +43,8 @@ final class WCLabStore: ObservableObject {
     @Published var activityLogs: [String] = []
     @Published var message: String?
     @Published var lockAfterWrite: Bool = false
+    /// 第一个账号的 CallKit 配置状态，读不到为 nil。
+    @Published var callKitState: WCLabCallKitState?
     @Published var cacheLocked: Bool = false
 
     private let defaults = UserDefaults.standard
@@ -488,6 +490,53 @@ final class WCLabStore: ObservableObject {
                 self.message = snap.log
             }
             if refreshBackupList { self.refreshBackups() }
+        }
+        let callKit = WCLabCallKit.state(forExptDirectory: dir)
+        await MainActor.run { self.callKitState = callKit }
+    }
+
+    // MARK: - CallKit（动态配置 VoipUseCallKitSwitch）
+
+    private nonisolated func callKitOriginalKey(_ dir: String) -> String { "wclab.callkit.orig.\(dir)" }
+    private nonisolated static let absentMarker = "__absent__"
+
+    /// 打开：两个文件都写成 0；关闭：按第一次打开前记下的原值还原。
+    func setCallKit(enabled: Bool) {
+        let dirs = targetDirectories
+        guard !dirs.isEmpty, !isBusy else { return }
+        let shouldLock = enabled && lockAfterWrite
+        runTask {
+            var succeeded = 0
+            var failure: String?
+            for dir in dirs {
+                let key = self.callKitOriginalKey(dir)
+                var ok: Bool
+                var error: NSString?
+                if enabled {
+                    if UserDefaults.standard.dictionary(forKey: key) == nil, let state = WCLabCallKit.state(forExptDirectory: dir) {
+                        UserDefaults.standard.set([
+                            "xml": state.xmlValue ?? Self.absentMarker,
+                            "split": state.splitValue ?? Self.absentMarker,
+                        ], forKey: key)
+                    }
+                    ok = WCLabCallKit.writeXmlValue("0", splitValue: "0", forExptDirectory: dir, lock: shouldLock, error: &error)
+                } else {
+                    let original = UserDefaults.standard.dictionary(forKey: key) as? [String: String]
+                    let xml = original?["xml"].flatMap { $0 == Self.absentMarker ? nil : $0 }
+                    let split = original?["split"].flatMap { $0 == Self.absentMarker ? nil : $0 }
+                    // 没有记录时按微信默认的 1（关）写回。
+                    ok = WCLabCallKit.writeXmlValue(original == nil ? "1" : xml, splitValue: original == nil ? nil : split,
+                                                    forExptDirectory: dir, lock: false, error: &error)
+                    if ok { UserDefaults.standard.removeObject(forKey: key) }
+                }
+                if ok { succeeded += 1 } else if failure == nil { failure = error as String? }
+            }
+            let state = WCLabCallKit.state(forExptDirectory: dirs[0])
+            await MainActor.run {
+                self.callKitState = state
+                self.appendLog("\(enabled ? "开启" : "关闭") CallKit：成功 \(succeeded)/\(dirs.count) 个账号，xml=\(state?.xmlValue ?? "无") split=\(state?.splitValue ?? "无")")
+                if let failure { self.message = failure }
+            }
         }
     }
 

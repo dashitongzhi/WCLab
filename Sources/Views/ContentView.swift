@@ -177,6 +177,22 @@ struct ContentView: View {
                 Text("写入前请先彻底退出微信，写入后启动微信生效。\n开启锁定可防止微信把实验表写回，确认功能生效后建议解锁，让微信恢复正常同步。")
             }
 
+            Section {
+                Toggle("CallKit 来电界面", isOn: Binding(
+                    get: { store.callKitState?.enabled ?? false },
+                    set: { store.setCallKit(enabled: $0) }
+                ))
+                .disabled(!store.sandboxReady || store.isBusy || store.callKitState?.xmlExists != true)
+                if let state = store.callKitState {
+                    LabeledContent("dynacfg.xml", value: state.xmlExists ? (state.xmlValue ?? "无此项") : "文件不存在")
+                    LabeledContent("DynaCfg_split", value: state.splitExists ? (state.splitValue ?? "无此项") : "文件不存在")
+                }
+            } header: {
+                Text("系统通话")
+            } footer: {
+                Text("改的是微信动态配置里的 VoipUseCallKitSwitch，值为 0 才会用系统来电界面。还要在微信「设置 → 新消息通知」里打开语音和视频通话提醒。\n微信刷新动态配置后可能改回去，开着写入后锁定能挡住写盘。")
+            }
+
             Section("精选实验") {
                 ForEach(store.categories) { category in
                     NavigationLink {
