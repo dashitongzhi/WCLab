@@ -9,6 +9,7 @@
 #include <sys/fsgetpath.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 
 static NSString *const kStorePathKey = @"wclab.launchServicesStore";
 static NSString *const kAppsRoot = @"/private/var/mobile/Containers/Data/Application/";
@@ -103,6 +104,9 @@ NSArray<WCLSApp *> *WCLaunchServicesApps(void) {
     [snapshot.containers enumerateKeysAndObjectsUsingBlock:^(NSString *folder, NSString *bundleID, BOOL *stop) {
         NSString *normalized = WCLSNormalized(folder);
         if (![normalized hasPrefix:kAppsRoot] || [seen containsObject:bundleID]) return;
+        // 重装、更新过的 App 在数据库里会留着旧容器的记录，跳过已经不存在的目录（GestaltX 同样这么做）。
+        struct stat attributes;
+        if (lstat(normalized.fileSystemRepresentation, &attributes) != 0 && errno == ENOENT) return;
         [seen addObject:bundleID];
         WCLSApp *app = [WCLSApp new];
         app.bundleID = bundleID;
