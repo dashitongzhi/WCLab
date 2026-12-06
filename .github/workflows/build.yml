@@ -53,7 +53,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IPA: ${{ steps.build.outputs.ipa }}
         run: |
+          # 说明取 CHANGELOG.md 里对应版本那一节，没有就只写版本号。
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="${TAG#v}" '
+            $0 == "## " ver { found = 1; next }
+            found && /^## / { exit }
+            found { if (!started && $0 == "") next; started = 1; print }
+          ' CHANGELOG.md > "$notes" 2>/dev/null || true
+          [[ -s "$notes" ]] || echo "WCLab $TAG" > "$notes"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "WCLab $TAG" --notes "WCLab $TAG"
+            gh release create "$TAG" --verify-tag --title "WCLab $TAG" --notes-file "$notes"
           fi
           gh release upload "$TAG" "$IPA" --clobber
