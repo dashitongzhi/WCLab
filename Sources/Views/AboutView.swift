@@ -5,6 +5,7 @@ import SwiftUI
 struct AboutView: View {
     @EnvironmentObject private var store: WCLabStore
     @State private var showsGroupSheet = false
+    @State private var showsGuide = false
 
     var body: some View {
         List {
@@ -23,8 +24,16 @@ struct AboutView: View {
                 NavigationLink {
                     CompatibilityView()
                 } label: {
-                    row("兼容系统", value: VersionInfo.range)
+                    row("兼容系统", value: VersionInfo.summary)
                 }
+                Button {
+                    showsGuide = true
+                } label: {
+                    Label("安装指南", systemImage: "questionmark.circle")
+                        .foregroundStyle(Color(uiColor: .label))
+                }
+            } footer: {
+                Text("巨魔装 .tipa 直接读写微信容器；侧载装 .ipa 走 worse_query。")
             }
 
             Section("环境信息") {
@@ -53,12 +62,15 @@ struct AboutView: View {
                 aboutFooter.padding(.top, 8)
             }
         }
-        .listSectionSpacing(16)
+        .compatListSectionSpacing(16)
         .navigationTitle("关于")
         .sheet(isPresented: $showsGroupSheet) {
             NavigationStack { SandboxSettingsView() }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showsGuide) {
+            OnboardingView { showsGuide = false }
         }
     }
 
@@ -139,23 +151,18 @@ struct GitHubRow: View {
 
 // MARK: - 兼容系统
 
-enum VersionInfo {
-    static let range = "iOS 27.3 beta 1 及以下"
-}
-
 struct CompatibilityView: View {
     var body: some View {
-        List {
-            Section("worse_query") {
-                Text(VersionInfo.range)
-                    .font(.headline)
-                LabeledContent("iOS 26.x", value: "需要 alt flags")
-                Text("不同系统版本的 App Group 容器与沙盒策略不同，扩展能否签发以「App Group → 运行沙盒自检」的实际结果为准。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Link("查看 upstream 兼容性", destination: URL(string: "https://github.com/forcequitOS/worse_query")!)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(InstallGuide.routes) { InstallRouteCard(route: $0) }
+                Link("worse_query 兼容性", destination: URL(string: "https://github.com/forcequitOS/worse_query")!)
+                    .font(.footnote)
+                    .padding(.leading, 4)
             }
+            .padding(20)
         }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("兼容系统")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -177,6 +184,7 @@ struct CreditsView: View {
             Section("鸣谢") {
                 credit("WCDuoGlass", author: "PIE-xu", url: "https://github.com/PIE-xu/WCDuoGlass")
                 credit("worse_query", author: "forcequitOS · Taj C", url: "https://github.com/forcequitOS/worse_query")
+                credit("GestaltX", author: "huami1314", url: "https://github.com/huami1314/GestaltX")
                 credit("WCABTestConfig", author: "huami1314", url: "https://github.com/huami1314/WCABTestConfig")
             }
         }

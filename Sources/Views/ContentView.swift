@@ -31,6 +31,7 @@ struct ContentView: View {
     @State private var manualAccountPath = ""
     @State private var picker: PickerSheet?
     @State private var showsConfigManager = false
+    @AppStorage("wclab.guideShown") private var guideShown = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -79,6 +80,12 @@ struct ContentView: View {
             store.importConfigFile(from: url)
             if store.stagedPack != nil { showsConfigManager = true }
         }
+        .fullScreenCover(isPresented: Binding(
+            get: { shouldShowGuide },
+            set: { if !$0 { guideShown = true } }
+        )) {
+            OnboardingView { guideShown = true }
+        }
         .sheet(item: $shareItem) { ShareSheet(url: $0.url) }
         .alert("WCLab", isPresented: Binding(
             get: { store.message != nil },
@@ -105,6 +112,14 @@ struct ContentView: View {
             store.bootstrapEnvironment(showError: false)
             store.syncCatalog()
         }
+    }
+
+    /// 首次启动弹安装引导；模拟器预览流程不弹。
+    private var shouldShowGuide: Bool {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--preview") }) { return false }
+        #endif
+        return !guideShown
     }
 
     private var currentContainerBundleID: String {
@@ -188,6 +203,25 @@ struct ContentView: View {
                 Text("动态配置")
             } footer: {
                 Text("调整首页右上角加号菜单的顺序和显示项。")
+            }
+
+            Section {
+                NavigationLink {
+                    WCSoundView()
+                } label: {
+                    Label("通知铃声", systemImage: "bell.badge")
+                }
+                .disabled(store.containerPath == nil || store.isBusy)
+                NavigationLink {
+                    WCLaunchView()
+                } label: {
+                    Label("启动图", systemImage: "photo")
+                }
+                .disabled(store.containerPath == nil || store.isBusy)
+            } header: {
+                Text("个性化")
+            } footer: {
+                Text("替换微信的通知提示音和启动图。")
             }
 
             Section("精选实验") {

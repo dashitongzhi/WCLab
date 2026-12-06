@@ -22,7 +22,7 @@ struct KeyExplorerView: View {
     var body: some View {
         List {
             if store.allEntries.isEmpty {
-                ContentUnavailableView(
+                EmptyStatePlaceholder(
                     "无实验数据",
                     systemImage: "doc.text.magnifyingglass",
                     description: Text("请在「实验室」页检测并读取微信本地实验缓存。")
@@ -65,7 +65,7 @@ struct KeyExplorerView: View {
                 }
 
                 if filtered.isEmpty {
-                    ContentUnavailableView.search(text: search)
+                    SearchEmptyPlaceholder(text: search)
                 }
             }
         }

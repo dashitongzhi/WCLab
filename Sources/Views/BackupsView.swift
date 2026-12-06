@@ -22,7 +22,7 @@ struct BackupsView: View {
             }
 
             if store.backups.isEmpty {
-                ContentUnavailableView(
+                EmptyStatePlaceholder(
                     "暂无备份",
                     systemImage: "externaldrive.badge.timemachine",
                     description: Text("写入实验缓存前会自动备份原文件。")
