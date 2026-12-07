@@ -283,14 +283,16 @@ static NSData *_Nullable WCExtractField6FromItem(NSData *item) {
 /// 仅更新 MMExptItem 的 field 6 (exptArgs) 中单个 key（value == nil 表示删除该 key），
 /// 同时保留同一 item 内的其它兄弟 key 及所有其它 protobuf 字段；
 /// 若原有 startTimeSec/endTimeSec 导致实验过期且处于写入模式，则重置为 0 保证立即可用。
-/// 取 item 的 exptId（field 1）与 endTimeSec（field 5），用于挑选可复用的真实 item。
-static BOOL WCItemInfo(NSData *item, uint32_t *outExptId, uint64_t *outEndTime) {
+/// 取 item 的 exptId（field 1）、endTimeSec（field 5）、是否含 exptCheckSum（field 9）及 fromSystem（field 10），用于挑选可复用的真实 item。
+static BOOL WCItemInfoDetailed(NSData *item, uint32_t *outExptId, uint64_t *outEndTime, BOOL *outHasCheckSum, uint64_t *outFromSystem) {
     if (!item.length) return NO;
     const uint8_t *b = (const uint8_t *)item.bytes;
     NSUInteger len = item.length, off = 0;
     uint32_t exptId = 0;
     uint64_t endTime = 0;
+    uint64_t fromSystem = 0;
     BOOL sawId = NO;
+    BOOL hasCheckSum = NO;
     while (off < len) {
         uint64_t tag = 0;
         if (!WCReadVarint(b, len, &off, &tag)) return NO;
@@ -300,10 +302,12 @@ static BOOL WCItemInfo(NSData *item, uint32_t *outExptId, uint64_t *outEndTime) 
             if (!WCReadVarint(b, len, &off, &v)) return NO;
             if (field == 1) { exptId = (uint32_t)v; sawId = YES; }
             else if (field == 5) { endTime = v; }
+            else if (field == 10) { fromSystem = v; }
         } else if (wire == 2) {
             uint64_t size = 0;
             if (!WCReadVarint(b, len, &off, &size)) return NO;
             if (size > len || off + (NSUInteger)size > len) return NO;
+            if (field == 9 && size > 0) { hasCheckSum = YES; }
             off += (NSUInteger)size;
         } else if (wire == 5) {
             if (off + 4 > len) return NO;
@@ -317,7 +321,38 @@ static BOOL WCItemInfo(NSData *item, uint32_t *outExptId, uint64_t *outEndTime) 
     }
     if (outExptId) *outExptId = exptId;
     if (outEndTime) *outEndTime = endTime;
+    if (outHasCheckSum) *outHasCheckSum = hasCheckSum;
+    if (outFromSystem) *outFromSystem = fromSystem;
     return sawId;
+}
+
+static NSData *_Nullable WCPatchItemExptArgs(NSData *item, NSString *targetKey, NSString *_Nullable newValue, BOOL resetTimes, BOOL *outArgsEmpty);
+
+/// 挑选一个真实服务端 item 并把 key=val 挂上去（优先有 exptCheckSum 且 fromSystem==1，跳过所有合成 exptId）。
+static NSString *_Nullable WCAttachToRealDonor(NSMutableArray<NSData *> *iks,
+                                               NSMutableArray<NSData *> *ivs,
+                                               NSString *key,
+                                               NSString *val) {
+    uint64_t now = (uint64_t)[NSDate date].timeIntervalSince1970;
+    for (int pass = 0; pass < 2; pass++) {
+        for (NSUInteger i = 0; i < ivs.count; i++) {
+            uint32_t donorId = 0;
+            uint64_t donorEnd = 0;
+            BOOL hasCheckSum = NO;
+            uint64_t fromSystem = 0;
+            if (!WCItemInfoDetailed(ivs[i], &donorId, &donorEnd, &hasCheckSum, &fromSystem)) continue;
+            if (donorId == 0 || donorId >= WCLabSyntheticExptIdBase) continue;
+            if (donorEnd != 0 && donorEnd < now) continue;
+            if (pass == 0 && !(hasCheckSum && fromSystem == 1)) continue;
+            NSString *donorEid = [[NSString alloc] initWithData:iks[i] encoding:NSUTF8StringEncoding];
+            if (!donorEid.length) continue;
+            NSData *patched = WCPatchItemExptArgs(ivs[i], key, val, NO, NULL);
+            if (!patched) continue;
+            ivs[i] = patched;
+            return donorEid;
+        }
+    }
+    return nil;
 }
 
 /// resetTimes：写自己的键时把 start/endTimeSec 清零，保证实验不过期；借用别人的 item 时不能动它的有效期。
@@ -612,6 +647,23 @@ static BOOL WCLabAtomicWritePair(NSString *dir,
             NSUInteger kIdx = existingKeyIdx.unsignedIntegerValue;
             NSString *eid = [[NSString alloc] initWithData:kvs[kIdx] encoding:NSUTF8StringEncoding];
             NSNumber *existingItemIdx = eid.length ? itemIdxMap[eid] : nil;
+            uint32_t eidNum = eid.length ? (uint32_t)strtoul(eid.UTF8String, NULL, 10) : 0;
+
+            if (eidNum >= WCLabSyntheticExptIdBase) {
+                // 若该 key 之前绑定在合成 exptId 上，优先迁移到真实服务端 item
+                NSString *donorEid = WCAttachToRealDonor(iks, ivs, key, val);
+                if (donorEid.length) {
+                    if (existingItemIdx != nil) {
+                        NSUInteger oldIdx = existingItemIdx.unsignedIntegerValue;
+                        NSData *stripped = WCPatchItemExptArgs(ivs[oldIdx], key, nil, NO, NULL);
+                        if (stripped) ivs[oldIdx] = stripped;
+                    }
+                    kvs[kIdx] = [donorEid dataUsingEncoding:NSUTF8StringEncoding];
+                    if (outStrategy) *outStrategy = [NSString stringWithFormat:@"从合成 item 迁移至真实 item（exptId=%@）", donorEid];
+                    updated++;
+                    continue;
+                }
+            }
 
             if (existingItemIdx != nil) {
                 NSUInteger iIdx = existingItemIdx.unsignedIntegerValue;
@@ -623,47 +675,39 @@ static BOOL WCLabAtomicWritePair(NSString *dir,
                 }
                 ivs[iIdx] = patched;
             } else {
-                // key 存在但 item 缺失，重新补回 item
-                uint32_t eidNum = eid.length ? (uint32_t)strtoul(eid.UTF8String, NULL, 10) : 0;
-                if (eidNum == 0) {
-                    while (itemIdxMap[[NSString stringWithFormat:@"%u", nextSyntheticId]] != nil) {
-                        nextSyntheticId++;
+                // key 存在但 item 缺失，优先挂载到真实 donor，否则重新补回 item
+                NSString *donorEid = WCAttachToRealDonor(iks, ivs, key, val);
+                if (donorEid.length) {
+                    kvs[kIdx] = [donorEid dataUsingEncoding:NSUTF8StringEncoding];
+                    if (outStrategy) *outStrategy = [NSString stringWithFormat:@"复用真实 item（exptId=%@）", donorEid];
+                } else {
+                    if (eidNum == 0) {
+                        while (itemIdxMap[[NSString stringWithFormat:@"%u", nextSyntheticId]] != nil) {
+                            nextSyntheticId++;
+                        }
+                        eidNum = nextSyntheticId++;
+                        eid = [NSString stringWithFormat:@"%u", eidNum];
+                        kvs[kIdx] = [eid dataUsingEncoding:NSUTF8StringEncoding];
                     }
-                    eidNum = nextSyntheticId++;
-                    eid = [NSString stringWithFormat:@"%u", eidNum];
-                    kvs[kIdx] = [eid dataUsingEncoding:NSUTF8StringEncoding];
+                    NSData *newItem = [self encodeItemWithExptId:eidNum key:key value:val];
+                    itemIdxMap[eid] = @(iks.count);
+                    [iks addObject:[eid dataUsingEncoding:NSUTF8StringEncoding]];
+                    [ivs addObject:newItem];
                 }
-                NSData *newItem = [self encodeItemWithExptId:eidNum key:key value:val];
-                itemIdxMap[eid] = @(iks.count);
-                [iks addObject:[eid dataUsingEncoding:NSUTF8StringEncoding]];
-                [ivs addObject:newItem];
             }
             updated++;
         } else {
-            // 新 key：优先把参数挂到一条微信已经认可的 item 上（真实 exptId + 其它字段原样），
-            // 微信若按 exptId 过滤未知实验，合成 ID 会被丢掉；复用现有 item 可以绕过这一点。
-            BOOL reused = NO;
-            if (entries.count == 1) {
-                uint64_t now = (uint64_t)[NSDate date].timeIntervalSince1970;
-                for (NSUInteger i = 0; i < ivs.count && !reused; i++) {
-                    uint32_t donorId = 0;
-                    uint64_t donorEnd = 0;
-                    if (!WCItemInfo(ivs[i], &donorId, &donorEnd) || donorId == 0) continue;
-                    if (donorEnd != 0 && donorEnd < now) continue;
-                    NSString *donorEid = [[NSString alloc] initWithData:iks[i] encoding:NSUTF8StringEncoding];
-                    if (!donorEid.length) continue;
-                    NSData *patched = WCPatchItemExptArgs(ivs[i], key, val, NO, NULL);
-                    if (!patched) continue;
-                    ivs[i] = patched;
-                    keyIdxMap[key] = @(ks.count);
-                    [ks addObject:[key dataUsingEncoding:NSUTF8StringEncoding]];
-                    [kvs addObject:[donorEid dataUsingEncoding:NSUTF8StringEncoding]];
-                    if (outStrategy) *outStrategy = [NSString stringWithFormat:@"复用已有 item（exptId=%@）", donorEid];
-                    reused = YES;
-                    added++;
-                }
+            // 新 key：优先把参数挂到一条微信已经认可的真实服务端 item 上（跳过合成 exptId），
+            // 微信若按 exptId/checkSum 过滤未知实验，合成 ID 会被丢掉；复用真实 item 可以绕过这一点。
+            NSString *donorEid = WCAttachToRealDonor(iks, ivs, key, val);
+            if (donorEid.length) {
+                keyIdxMap[key] = @(ks.count);
+                [ks addObject:[key dataUsingEncoding:NSUTF8StringEncoding]];
+                [kvs addObject:[donorEid dataUsingEncoding:NSUTF8StringEncoding]];
+                if (outStrategy) *outStrategy = [NSString stringWithFormat:@"复用真实 item（exptId=%@）", donorEid];
+                added++;
+                continue;
             }
-            if (reused) continue;
 
             // 没有可复用的 item：分配唯一合成 exptId
             NSString *eid = [NSString stringWithFormat:@"%u", nextSyntheticId];
