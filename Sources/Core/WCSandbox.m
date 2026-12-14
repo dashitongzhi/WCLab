@@ -14,10 +14,13 @@
 #import "WCSandbox.h"
 #import "WCLSDatabase.h"
 #import "worse_query.h"
+#import "WCHotd0g.h"
 
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <sys/stat.h>
+#include <sys/fsgetpath.h>
+#include <sys/syscall.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <dirent.h>
@@ -30,8 +33,6 @@
 #include <mach-o/fat.h>
 #include <libkern/OSByteOrder.h>
 
-/// 读不到签名里的 Group 时才用的兜底。
-static NSString *const kOwnGroup = @"group.com.huami.wclab";
 static NSString *const kOverrideKey = @"wclab.appGroupOverride";
 static NSString *const kAppsRoot = @"/private/var/mobile/Containers/Data/Application";
 
@@ -209,20 +210,12 @@ NSArray<NSString *> *WCAppGroupCandidates(void) {
     if (override) [ordered addObject:override];
     if (WCLastGoodGroup) [ordered addObject:WCLastGoodGroup];
 
-    // 自己的 Group 放前面，其次才是同签名的其它 Group。
+    // 只用签名里真实存在的 Group：不内置任何 group 名字，也不按 bundle id 编一个出来。
+    // 自签名没有 Group 时这里就是空的——hotd0g 通道本来也不需要 Group。
     NSMutableArray<NSString *> *signedGroups = [NSMutableArray array];
     [signedGroups addObjectsFromArray:WCEntitledAppGroups()];
     if (!signedGroups.count) [signedGroups addObjectsFromArray:WCSignedAppGroupsFallback()];
-    for (NSString *group in signedGroups) {
-        if ([group isEqualToString:kOwnGroup]) [ordered addObject:group];
-    }
     for (NSString *group in signedGroups) [ordered addObject:group];
-
-    // 签名里有 Group 就只列签名里的，不再塞进设备上根本不存在的内置 Group。
-    if (!signedGroups.count) {
-        [ordered addObject:kOwnGroup];
-        [ordered addObject:[@"group." stringByAppendingString:NSBundle.mainBundle.bundleIdentifier ?: @"com.huami.wclab"]];
-    }
 
     NSMutableArray<NSString *> *result = [NSMutableArray array];
     for (NSString *group in ordered) {
@@ -297,15 +290,55 @@ static BOOL WCDirectlyAccessible(NSString *path) {
     return NO;
 }
 
-/// 逐个 Group / flag 组合尝试，返回第一个真正能打开 target 的 handle。
-static int64_t WCGrantAccessVerbose(NSString *path, NSMutableArray<NSString *> *attempts) {
-    if (WCDirectlyAccessible(path)) {
-        if (attempts) [attempts insertObject:@"direct: ok（越沙盒，免扩展）" atIndex:0];
-        return WC_DIRECT_HANDLE;
+/// hotd0g 通道：不需要 App Group。能到 /private/var/mobile/{Containers,Media}，
+/// 微信容器就在里面，所以自签名没有 Group、或者 worse_query 被修掉的系统上靠它。
+static int64_t WCGrantViaHotd0g(NSString *path, NSMutableArray<NSString *> *attempts) {
+    if (!WCHotd0gCanReach(path)) return -1;
+    NSString *method = nil;
+    int64_t handle = WCHotd0gGrant(path, &method);
+    if (handle >= 0 && WCTargetOpens(path)) {
+        if (attempts) [attempts insertObject:@"hotd0g: ok" atIndex:0];
+        return handle;
     }
+    if (handle >= 0) {
+        WCHotd0gRelease(handle);
+        method = @"token does not open target";
+    }
+    if (attempts) [attempts addObject:[NSString stringWithFormat:@"hotd0g: %@", method ?: @"failed"]];
+    return -1;
+}
+
+static NSString *const kEscaperKey = @"wclab.escaper";
+
+WCEscaperMethod WCEscaperMethodSelected(void) {
+    NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:kEscaperKey];
+    // 没设置过就是 hotd0g：它不需要 App Group，自签名也能跑。
+    return stored.integerValue == WCEscaperMethodWorseQuery ? WCEscaperMethodWorseQuery : WCEscaperMethodHotd0g;
+}
+
+void WCSetEscaperMethod(WCEscaperMethod method) {
+    [NSUserDefaults.standardUserDefaults setInteger:(method == WCEscaperMethodWorseQuery
+                                                    ? WCEscaperMethodWorseQuery : WCEscaperMethodHotd0g)
+                                             forKey:kEscaperKey];
+    // 换通道时把上一条通道的连接/载体清掉。
+    WCHotd0gReset();
+    WCLastGoodGroup = nil;
+}
+
+NSString *WCEscaperMethodName(WCEscaperMethod method) {
+    return method == WCEscaperMethodWorseQuery ? @"worse_query" : @"hotd0g";
+}
+
+/// 逐个 Group / flag 组合尝试，返回第一个真正能打开 target 的 handle。
+static int64_t WCGrantViaGroups(NSString *path, NSMutableArray<NSString *> *attempts) {
     NSArray<NSString *> *usable = WCUsableAppGroups();
     if (!usable.count) {
-        if (attempts) [attempts addObject:@"没有可用的 App Group（签名里没有 group，或容器不存在）"];
+        // 选的是 hotd0g 时这条通道根本不需要 Group，别把它报成错误。
+        if (attempts) {
+            [attempts addObject:WCEscaperMethodSelected() == WCEscaperMethodHotd0g
+                ? NSLocalizedString(@"App Group unavailable (not needed by hotd0g)", nil)
+                : NSLocalizedString(@"No usable App Group (none in the signature, or its container doesn't exist)", nil)];
+        }
         return -1;
     }
     for (NSString *group in usable) {
@@ -330,6 +363,26 @@ static int64_t WCGrantAccessVerbose(NSString *path, NSMutableArray<NSString *> *
             if (attempts) [attempts addObject:[NSString stringWithFormat:@"%@: %@", label, WCDescribe(handle)]];
             if (handle == -2) break; // 系统没有这套 API，换 flag 也没用
         }
+    }
+    return -1;
+}
+
+static int64_t WCGrantAccessVerbose(NSString *path, NSMutableArray<NSString *> *attempts) {
+    if (WCDirectlyAccessible(path)) {
+        if (attempts) [attempts insertObject:NSLocalizedString(@"direct: ok (outside the sandbox, no extension needed)", nil) atIndex:0];
+        return WC_DIRECT_HANDLE;
+    }
+    // 选中的通道先试；失败再试另一条，不把用户锁死在一条坏路上。
+    BOOL hotd0gFirst = WCEscaperMethodSelected() == WCEscaperMethodHotd0g;
+    if (hotd0gFirst) {
+        int64_t hot = WCGrantViaHotd0g(path, attempts);
+        if (hot >= 0) return hot;
+    }
+    int64_t viaGroups = WCGrantViaGroups(path, attempts);
+    if (viaGroups >= 0) return viaGroups;
+    if (!hotd0gFirst) {
+        int64_t hot = WCGrantViaHotd0g(path, attempts);
+        if (hot >= 0) return hot;
     }
     return -1;
 }
@@ -393,19 +446,19 @@ BOOL WCProcessIsRunning(NSString *name) {
 
 NSString *WCAppGroupDiagnostics(void) {
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"Bundle ID：%@\n", NSBundle.mainBundle.bundleIdentifier ?: @"?"];
+    [out appendFormat:@"Bundle ID: %@\n", NSBundle.mainBundle.bundleIdentifier ?: @"?"];
     NSString *override = WCAppGroupOverride();
-    [out appendFormat:@"手动指定：%@\n", override ?: @"（无）"];
-    [out appendFormat:@"成功过：%@\n", WCLastGoodGroup ?: @"（无）"];
+    [out appendFormat:NSLocalizedString(@"Set manually: %@\n", nil), override ?: NSLocalizedString(@"(none)", nil)];
+    [out appendFormat:NSLocalizedString(@"Worked before: %@\n", nil), WCLastGoodGroup ?: NSLocalizedString(@"(none)", nil)];
 
     NSArray<NSString *> *effective = WCEntitledAppGroups();
     NSArray<NSString *> *embedded = WCSignedAppGroupsFallback();
-    [out appendFormat:@"生效签名 Group（%lu）：%@\n", (unsigned long)effective.count,
-     effective.count ? [effective componentsJoinedByString:@", "] : @"空"];
-    [out appendFormat:@"内嵌签名 Group（%lu）：%@\n", (unsigned long)embedded.count,
-     embedded.count ? [embedded componentsJoinedByString:@", "] : @"空"];
+    [out appendFormat:NSLocalizedString(@"Groups in effective signature (%lu): %@\n", nil), (unsigned long)effective.count,
+     effective.count ? [effective componentsJoinedByString:@", "] : NSLocalizedString(@"empty", nil)];
+    [out appendFormat:NSLocalizedString(@"Groups in embedded signature (%lu): %@\n", nil), (unsigned long)embedded.count,
+     embedded.count ? [embedded componentsJoinedByString:@", "] : NSLocalizedString(@"empty", nil)];
 
-    [out appendString:@"\n候选与容器：\n"];
+    [out appendString:NSLocalizedString(@"\nCandidates and containers:\n", nil)];
     for (NSString *group in WCAppGroupCandidates()) {
         NSURL *url = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
         [out appendFormat:@"  %@ %@\n", url ? @"✓" : @"✗", group];
@@ -415,7 +468,7 @@ NSString *WCAppGroupDiagnostics(void) {
     NSMutableArray<NSString *> *attempts = [NSMutableArray array];
     int64_t handle = WCGrantAccessVerbose(@"/private/var/mobile/Library", attempts);
     if (handle >= 0) WCReleaseAccess(handle);
-    [out appendFormat:@"\n授权 /private/var/mobile/Library：%@\n", handle >= 0 ? @"成功" : @"失败"];
+    [out appendFormat:NSLocalizedString(@"\nAccess to /private/var/mobile/Library: %@\n", nil), handle >= 0 ? NSLocalizedString(@"succeeded", nil) : NSLocalizedString(@"failed", nil)];
     for (NSString *line in attempts) [out appendFormat:@"  %@\n", line];
 
     [attempts removeAllObjects];
@@ -426,7 +479,7 @@ NSString *WCAppGroupDiagnostics(void) {
         handle = WCGrantAccessVerbose(probe, attempts);
         container = probe;
     }
-    [out appendFormat:@"\n微信容器：%@\n", container ?: @"未定位"];
+    [out appendFormat:NSLocalizedString(@"\nWeChat container: %@\n", nil), container ?: NSLocalizedString(@"Not Found", nil)];
     for (NSString *line in attempts) [out appendFormat:@"  %@\n", line];
     if (handle >= 0) WCReleaseAccess(handle);
 
@@ -436,10 +489,10 @@ NSString *WCAppGroupDiagnostics(void) {
         NSURL *caches = [root URLByAppendingPathComponent:@"Library/Caches"];
         struct stat info;
         if (lstat(caches.fileSystemRepresentation, &info) == 0) {
-            [out appendFormat:@"\n%@ 的 Library/Caches：%@\n", group,
-             S_ISLNK(info.st_mode) ? @"是软链（上次没还原干净）" : (S_ISDIR(info.st_mode) ? @"目录" : @"其它类型")];
+            [out appendFormat:NSLocalizedString(@"\nLibrary/Caches of %@: %@\n", nil), group,
+             S_ISLNK(info.st_mode) ? NSLocalizedString(@"symlink (not cleaned up last time)", nil) : (S_ISDIR(info.st_mode) ? NSLocalizedString(@"folder", nil) : NSLocalizedString(@"other type", nil))];
         } else {
-            [out appendFormat:@"\n%@ 的 Library/Caches：不存在\n", group];
+            [out appendFormat:NSLocalizedString(@"\nLibrary/Caches of %@: missing\n", nil), group];
         }
     }
     return out;
@@ -471,24 +524,24 @@ static NSString *WCContainerIdentity(NSString *container) {
     NSString *meta = [container stringByAppendingPathComponent:
                       @".com.apple.mobile_container_manager.metadata.plist"];
     int fd = open(meta.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return [NSString stringWithFormat:@"(metadata 打不开 errno=%d %s)", errno, strerror(errno)];
+    if (fd < 0) return [NSString stringWithFormat:NSLocalizedString(@"(can't open metadata, errno=%d %s)", nil), errno, strerror(errno)];
     uint8_t buffer[65536];
     ssize_t got = read(fd, buffer, sizeof(buffer));
     close(fd);
-    if (got <= 0) return @"(metadata 读不到)";
+    if (got <= 0) return NSLocalizedString(@"(can't read metadata)", nil);
     NSData *data = [NSData dataWithBytes:buffer length:(NSUInteger)got];
     NSDictionary *plist = [NSPropertyListSerialization propertyListWithData:data
                                                                    options:NSPropertyListImmutable
                                                                     format:NULL
                                                                      error:nil];
     NSString *identifier = [plist isKindOfClass:NSDictionary.class] ? plist[@"MCMMetadataIdentifier"] : nil;
-    return identifier.length ? identifier : @"(无标识)";
+    return identifier.length ? identifier : NSLocalizedString(@"(no identifier)", nil);
 }
 
 /// 列出一层目录里的文件（名字+大小），用于确认实验目录里还有哪些落盘文件。
 static NSString *WCFileListing(NSString *dir, NSUInteger limit) {
     DIR *stream = opendir(dir.fileSystemRepresentation);
-    if (!stream) return [NSString stringWithFormat:@"打不开 errno=%d", errno];
+    if (!stream) return [NSString stringWithFormat:NSLocalizedString(@"can't open, errno=%d", nil), errno];
     NSMutableArray<NSString *> *items = [NSMutableArray array];
     struct dirent *entry;
     while ((entry = readdir(stream)) != NULL && items.count < limit) {
@@ -505,7 +558,7 @@ static NSString *WCFileListing(NSString *dir, NSUInteger limit) {
         }
     }
     closedir(stream);
-    return items.count ? [items componentsJoinedByString:@", "] : @"（空）";
+    return items.count ? [items componentsJoinedByString:@", "] : NSLocalizedString(@"(empty)", nil);
 }
 
 static BOOL WCNameHasExpt(NSString *name) {
@@ -515,7 +568,7 @@ static BOOL WCNameHasExpt(NSString *name) {
 /// 列一层目录，用于确认我们到底进到了谁的容器。
 static NSString *WCRootListing(NSString *dir, NSUInteger limit) {
     DIR *d = opendir(dir.fileSystemRepresentation);
-    if (!d) return [NSString stringWithFormat:@"opendir 失败 errno=%d (%s)", errno, strerror(errno)];
+    if (!d) return [NSString stringWithFormat:NSLocalizedString(@"opendir failed, errno=%d (%s)", nil), errno, strerror(errno)];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     struct dirent *entry;
     while ((entry = readdir(d)) != NULL && names.count < limit) {
@@ -523,7 +576,7 @@ static NSString *WCRootListing(NSString *dir, NSUInteger limit) {
         if (name.length) [names addObject:entry->d_type == DT_DIR ? [name stringByAppendingString:@"/"] : name];
     }
     closedir(d);
-    return names.count ? [names componentsJoinedByString:@", "] : @"（空目录）";
+    return names.count ? [names componentsJoinedByString:@", "] : NSLocalizedString(@"(empty folder)", nil);
 }
 
 static void WCScanTree(WCTreeScan *s, NSString *dir, int depth) {
@@ -534,7 +587,7 @@ static void WCScanTree(WCTreeScan *s, NSString *dir, int depth) {
     if (!d) {
         s->openFailed++;
         if (depth <= 1) {
-            [s->tree appendFormat:@"%@opendir 失败 errno=%d (%s)\n",
+            [s->tree appendFormat:@"%@opendir failed, errno=%d (%s)\n",
              [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0],
              errno, strerror(errno)];
         }
@@ -576,7 +629,7 @@ static void WCScanTree(WCTreeScan *s, NSString *dir, int depth) {
 
         if (isDir && [name isEqualToString:@"mmexpt"]) {
             [s->exptDirs addObject:full];
-            [s->tree appendFormat:@"%@★ %@  ← 实验目录\n",
+            [s->tree appendFormat:@"%@★ %@  ← experiment folder\n",
              [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0], name];
             s->treeLines++;
             continue;
@@ -654,7 +707,7 @@ static NSArray<NSString *> *WCTargetedExptSearch(NSString *container, NSMutableS
         NSString *base = [container stringByAppendingPathComponent:relative];
         DIR *dir = opendir(base.fileSystemRepresentation);
         if (!dir) {
-            [log appendFormat:@"定点查找 %@：打不开 errno=%d (%s)\n", relative, errno, strerror(errno)];
+            [log appendFormat:@"Targeted search %@: can't open, errno=%d (%s)\n", relative, errno, strerror(errno)];
             continue;
         }
         NSUInteger seen = 0, hits = 0;
@@ -682,16 +735,16 @@ static NSArray<NSString *> *WCTargetedExptSearch(NSString *container, NSMutableS
             }
         }
         closedir(dir);
-        [log appendFormat:@"定点查找 %@：看 %lu 项，命中 %lu\n",
+        [log appendFormat:@"Targeted search %@: %lu entries checked, %lu hits\n",
          relative, (unsigned long)seen, (unsigned long)hits];
         if (!hits && childNames.count) {
-            [log appendFormat:@"  子目录示例：%@\n", [childNames componentsJoinedByString:@", "]];
+            [log appendFormat:@"  Sample subfolders: %@\n", [childNames componentsJoinedByString:@", "]];
             if ([relative isEqualToString:@"Library/Caches"]) {
-                WCSandboxLog(@"Library/Caches 子目录：%@", [childNames componentsJoinedByString:@", "]);
+                WCSandboxLog(NSLocalizedString(@"Library/Caches subfolders: %@", nil), [childNames componentsJoinedByString:@", "]);
             }
         }
     }
-    [log appendFormat:@"定点查找用时 %.2fs\n", NSProcessInfo.processInfo.systemUptime - began];
+    [log appendFormat:@"Targeted search took %.2fs\n", NSProcessInfo.processInfo.systemUptime - began];
     return found;
 }
 
@@ -749,7 +802,22 @@ static NSString *WCContainerBundleID(NSString *containerPath) {
 
 /// 依次用 LaunchServices 列举、SpringBoardServices 取 Bundle ID、直接读 LaunchServices 数据库找微信，
 /// 前一种拿不到才用下一种（不同签名下能用的接口不一样）。
+/// 侧载版在枚举之前先拿到整棵容器树：没有它 LaunchServices / SpringBoardServices
+/// 都返回 0，微信当然找不到。hotd0g 一条 grant 就够（/private/var/mobile/Containers），
+/// 拿到后整个子树都能直接 stat。
+static void WCEnsureContainerEscape(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (WCEscaperMethodSelected() != WCEscaperMethodHotd0g) return;
+        // 巨魔版本来就能直接列容器，别为它去连守护进程。
+        if (WCCanListDirectly(@"/private/var/mobile/Containers/Data/Application")) return;
+        int64_t handle = WCHotd0gGrant(@"/private/var/mobile/Containers", NULL);
+        WCSandboxLog(NSLocalizedString(@"Container tree escape: %@", nil), handle >= 0 ? @"ok" : @"failed");
+    });
+}
+
 NSArray<WCWeChatApp *> *WCWeChatApps(void) {
+    NSTimeInterval began = NSProcessInfo.processInfo.systemUptime;
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY | RTLD_LOCAL);
     NSMutableArray<WCWeChatApp *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -767,7 +835,7 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
         app.displayName = name ?: bundleID;
         app.containerPath = container;
         [result addObject:app];
-        WCSandboxLog(@"微信 %@ → %@", bundleID, container.lastPathComponent);
+        WCSandboxLog(NSLocalizedString(@"WeChat %@ → %@", nil), bundleID, container.lastPathComponent);
         return YES;
     };
     BOOL (^addProxy)(id) = ^BOOL(id proxy) {
@@ -778,41 +846,83 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
                    WCProxyString(proxy, @"bundleExecutable"));
     };
 
-    // 0. 巨魔越沙盒装包：能直接列容器目录时，读元数据 plist 定位微信就够了，
-    //    直接返回，绝不落到下面 worse_query 那套 fsgetpath 暴力枚举（那是沙盒里才需要的）。
     NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
     NSString *bundleRoot = @"/private/var/containers/Bundle/Application";
-    if (WCCanListDirectly(dataRoot)) {
+
+    // 直接枚举容器目录：越沙盒安装能列，或者兜底拿到容器树逃逸之后也能列。
+    // 不返回，结果写进 result/seen，由调用方决定什么时候用。
+    NSArray<WCWeChatApp *> *(^directScan)(void) = ^NSArray<WCWeChatApp *> *{
         NSFileManager *fm = NSFileManager.defaultManager;
-        // bundle id → 数据容器
         NSMutableDictionary<NSString *, NSString *> *dataByID = [NSMutableDictionary dictionary];
         for (NSString *uuid in [fm contentsOfDirectoryAtPath:dataRoot error:NULL] ?: @[]) {
             NSString *container = [dataRoot stringByAppendingPathComponent:uuid];
             NSString *bid = WCContainerBundleID(container);
             if (bid.length && !dataByID[bid]) dataByID[bid] = container;
         }
-        // 遍历安装包容器，挑出微信的 .app，配上它的数据容器。
-        for (NSString *uuid in [fm contentsOfDirectoryAtPath:bundleRoot error:NULL] ?: @[]) {
-            NSString *bundleContainer = [bundleRoot stringByAppendingPathComponent:uuid];
-            NSString *appPath = nil, *executable = nil, *name = nil;
-            NSString *bid = WCContainerBundleID(bundleContainer);
-            for (NSString *entry in [fm contentsOfDirectoryAtPath:bundleContainer error:NULL] ?: @[]) {
-                if (![entry.pathExtension isEqualToString:@"app"]) continue;
-                appPath = [bundleContainer stringByAppendingPathComponent:entry];
-                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-                                      [appPath stringByAppendingPathComponent:@"Info.plist"]];
-                executable = info[@"CFBundleExecutable"];
-                name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
-                if (!bid.length) bid = info[@"CFBundleIdentifier"];
-                break;
+        // 安装包根在 /private/var/containers 下，hotd0g 到不了；这种情况下只按数据
+            // 容器的 metadata 认微信——容器本身已经读得到了。
+            if (!WCCanListDirectly(bundleRoot)) {
+                // 别的容器的 metadata plist 读不到（沙盒只放行目录列举），所以按微信自己
+                // 的特征目录认容器：新版是 Library/WechatPrivate，旧版是 Documents/mmdatastorage。
+                for (NSString *uuid in [fm contentsOfDirectoryAtPath:dataRoot error:NULL] ?: @[]) {
+                    NSString *container = [dataRoot stringByAppendingPathComponent:uuid];
+                    struct stat info;
+                    BOOL isWeChat =
+                        lstat([[container stringByAppendingPathComponent:@"Library/WechatPrivate"] fileSystemRepresentation], &info) == 0 ||
+                        lstat([[container stringByAppendingPathComponent:@"Documents/mmdatastorage"] fileSystemRepresentation], &info) == 0;
+                    if (!isWeChat || [seen containsObject:container]) continue;
+                    NSString *bid = WCContainerBundleID(container);
+                    if (!bid.length) {
+                        for (NSString *candidate in dataByID) {
+                            if ([dataByID[candidate] isEqualToString:container]) { bid = candidate; break; }
+                        }
+                    }
+                    if (!bid.length) bid = @"com.tencent.xin";
+                    [seen addObject:container];
+                    WCWeChatApp *app = [WCWeChatApp new];
+                    app.bundleID = bid;
+                    app.displayName = bid;
+                    app.containerPath = container;
+                    [result addObject:app];
+                    WCSandboxLog(NSLocalizedString(@"WeChat %@ → %@ (by container marker)", nil), bid, container.lastPathComponent);
+                }
+                WCSandboxLog(NSLocalizedString(@"Containers matched by marker: %lu WeChat", nil), (unsigned long)result.count);
+                [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
+                    return [a.bundleID compare:b.bundleID];
+                }];
+                return result;
             }
-            if (!WCIsWeChatPackage(appPath, executable)) continue;
-            add(bid, name, bid.length ? dataByID[bid] : nil, appPath, executable);
-        }
-        WCSandboxLog(@"直接枚举容器：微信 %lu 个（巨魔越沙盒，免暴力枚举）", (unsigned long)result.count);
-        [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
-            return [a.bundleID compare:b.bundleID];
-        }];
+            // 遍历安装包容器，挑出微信的 .app，配上它的数据容器。
+            for (NSString *uuid in [fm contentsOfDirectoryAtPath:bundleRoot error:NULL] ?: @[]) {
+                NSString *bundleContainer = [bundleRoot stringByAppendingPathComponent:uuid];
+                NSString *appPath = nil, *executable = nil, *name = nil;
+                NSString *bid = WCContainerBundleID(bundleContainer);
+                for (NSString *entry in [fm contentsOfDirectoryAtPath:bundleContainer error:NULL] ?: @[]) {
+                    if (![entry.pathExtension isEqualToString:@"app"]) continue;
+                    appPath = [bundleContainer stringByAppendingPathComponent:entry];
+                    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                                          [appPath stringByAppendingPathComponent:@"Info.plist"]];
+                    executable = info[@"CFBundleExecutable"];
+                    name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+                    if (!bid.length) bid = info[@"CFBundleIdentifier"];
+                    break;
+                }
+                if (!WCIsWeChatPackage(appPath, executable)) continue;
+                add(bid, name, bid.length ? dataByID[bid] : nil, appPath, executable);
+            }
+            WCSandboxLog(NSLocalizedString(@"Containers listed directly: %lu WeChat (TrollStore, outside the sandbox)", nil), (unsigned long)result.count);
+            [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
+                return [a.bundleID compare:b.bundleID];
+            }];
+        return result;
+    };
+
+    // 2.0 的顺序优先：能直接列就直接列（巨魔），否则先走 LaunchServices /
+    // SpringBoardServices / LS 数据库；三条都空才去申请容器树逃逸兜底。
+    if (WCCanListDirectly(dataRoot)) {
+        directScan();
+        WCSandboxLog(NSLocalizedString(@"Listing took %.2fs", nil),
+                     NSProcessInfo.processInfo.systemUptime - began);
         return result;
     }
 
@@ -830,7 +940,7 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
     if (proxies.count > 1) {
         for (id proxy in proxies) addProxy(proxy);
     }
-    WCSandboxLog(@"LaunchServices 列出 %lu 个 App，其中微信 %lu 个", (unsigned long)proxies.count, (unsigned long)result.count);
+    WCSandboxLog(NSLocalizedString(@"LaunchServices listed %lu apps, %lu of them WeChat", nil), (unsigned long)proxies.count, (unsigned long)result.count);
 
     // 2. 列不出来时用 SpringBoardServices 拿桌面上所有 Bundle ID，再逐个要 proxy。删掉的 App 不在桌面上。
     if (proxies.count <= 1) {
@@ -846,7 +956,7 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
                 addProxy(((id (*)(id, SEL, NSString *))objc_msgSend)(proxyClass, sel, identifier));
             }
         }
-        WCSandboxLog(@"SpringBoardServices 列出 %lu 个 Bundle ID，其中微信 %lu 个",
+        WCSandboxLog(NSLocalizedString(@"SpringBoardServices listed %lu bundle IDs, %lu of them WeChat", nil),
                      (unsigned long)([identifiers isKindOfClass:NSArray.class] ? identifiers.count : 0),
                      (unsigned long)(result.count - before));
     }
@@ -855,32 +965,41 @@ NSArray<WCWeChatApp *> *WCWeChatApps(void) {
     if (!result.count) {
         NSArray<WCLSApp *> *database = WCLaunchServicesApps();
         for (WCLSApp *app in database) add(app.bundleID, app.name, app.container, app.bundlePath, app.bundleName);
-        WCSandboxLog(@"LaunchServices 数据库：%lu 个 App，其中微信 %lu 个", (unsigned long)database.count, (unsigned long)result.count);
+        WCSandboxLog(NSLocalizedString(@"LaunchServices database: %lu apps, %lu of them WeChat", nil), (unsigned long)database.count, (unsigned long)result.count);
     }
 
     [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
         return [a.bundleID compare:b.bundleID];
     }];
+    if (!result.count && WCEscaperMethodSelected() == WCEscaperMethodHotd0g) {
+        WCEnsureContainerEscape();
+        if (WCCanListDirectly(dataRoot)) directScan();
+    }
+    [result sortUsingComparator:^NSComparisonResult(WCWeChatApp *a, WCWeChatApp *b) {
+        return [a.bundleID compare:b.bundleID];
+    }];
+    WCSandboxLog(NSLocalizedString(@"Listing took %.2fs", nil),
+                 NSProcessInfo.processInfo.systemUptime - began);
     return result;
 }
 
 NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString **diagnostic) {
     NSMutableString *log = [NSMutableString string];
     if (!container.length) {
-        if (diagnostic) *diagnostic = @"没有指定微信容器";
+        if (diagnostic) *diagnostic = @"No WeChat container specified";
         return @[];
     }
 
     NSString *method = nil;
     int64_t token = WCGrantAccess(container, &method);
-    [log appendFormat:@"授权容器根 %@\n  → %@\n", container, method ?: @"(nil)"];
-    WCSandboxLog(@"容器 %@ 授权：%@", container, token >= 0 ? @"成功" : (method ?: @"失败"));
+    [log appendFormat:@"Access to container root %@\n  → %@\n", container, method ?: @"(nil)"];
+    WCSandboxLog(NSLocalizedString(@"Container %@ access: %@", nil), container, token >= 0 ? NSLocalizedString(@"succeeded", nil) : (method ?: NSLocalizedString(@"failed", nil)));
     if (token < 0) {
         if (diagnostic) *diagnostic = log;
         return @[];
     }
-    WCSandboxLog(@"容器根条目：%@", WCRootListing(container, 14));
-    WCSandboxLog(@"Library 内容：%@", WCRootListing([container stringByAppendingPathComponent:@"Library"], 12));
+    WCSandboxLog(NSLocalizedString(@"Container root entries: %@", nil), WCRootListing(container, 14));
+    WCSandboxLog(NSLocalizedString(@"Library contents: %@", nil), WCRootListing([container stringByAppendingPathComponent:@"Library"], 12));
 
     // 用几个微信特有的路径确认这个容器确实是微信的。
     NSMutableArray<NSString *> *known = [NSMutableArray array];
@@ -891,26 +1010,26 @@ NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString 
         NSString *probe = [container stringByAppendingPathComponent:relative];
         if (lstat(probe.fileSystemRepresentation, &info) == 0) [known addObject:relative];
     }
-    WCSandboxLog(@"微信特征路径：%@", known.count ? [known componentsJoinedByString:@", "] : @"一个都没命中");
+    WCSandboxLog(NSLocalizedString(@"WeChat marker paths: %@", nil), known.count ? [known componentsJoinedByString:@", "] : NSLocalizedString(@"none matched", nil));
 
     // 扩展是否覆盖整棵子树、这个容器到底属于谁，直接测出来。
     NSString *library = [container stringByAppendingPathComponent:@"Library"];
     int libFD = open(library.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     int libErrno = errno;
     if (libFD >= 0) close(libFD);
-    WCSandboxLog(@"容器身份：%@；Library 目录%@", WCContainerIdentity(container),
-                 libFD >= 0 ? @"可进入" : [NSString stringWithFormat:@"打不开 errno=%d (%s)", libErrno, strerror(libErrno)]);
+    WCSandboxLog(NSLocalizedString(@"Container identity: %@; Library folder %@", nil), WCContainerIdentity(container),
+                 libFD >= 0 ? NSLocalizedString(@"accessible", nil) : [NSString stringWithFormat:NSLocalizedString(@"can't open, errno=%d (%s)", nil), libErrno, strerror(libErrno)]);
 
     // 先按微信的实际结构定点找：<容器>/Library/Caches/<账号哈希>/mmexpt。
     NSArray<NSString *> *targeted = WCTargetedExptSearch(container, log);
     if (targeted.count) {
         NSArray<NSString *> *sorted = [targeted sortedArrayUsingSelector:@selector(compare:)];
-        WCSandboxLog(@"定点查找命中 mmexpt %lu 个：%@", (unsigned long)sorted.count,
+        WCSandboxLog(NSLocalizedString(@"Targeted search found %lu mmexpt: %@", nil), (unsigned long)sorted.count,
                      [sorted componentsJoinedByString:@", "]);
         for (NSString *dir in sorted) {
-            WCSandboxLog(@"实验目录 %@ 内容：%@", dir.lastPathComponent, WCFileListing(dir, 20));
+            WCSandboxLog(NSLocalizedString(@"Experiment folder %@ contents: %@", nil), dir.lastPathComponent, WCFileListing(dir, 20));
         }
-        [log appendFormat:@"\n── 定点查找命中（%lu 个）──\n", (unsigned long)sorted.count];
+        [log appendFormat:@"\n── Targeted search hits (%lu) ──\n", (unsigned long)sorted.count];
         for (NSString *path in sorted) [log appendFormat:@"  %@\n", path];
         WCReleaseAccess(token);
         if (diagnostic) *diagnostic = log;
@@ -934,21 +1053,21 @@ NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString 
 
     WCScanTree(&scan, container, 0);
 
-    [log appendString:@"\n── 容器结构（深度 ≤ 2，最多 400 行）──\n"];
+    [log appendString:@"\n── Container tree (depth ≤ 2, up to 400 lines) ──\n"];
     [log appendString:scan.tree];
-    if (scan.treeLines >= kTreeLineLimit) [log appendString:@"…（结构输出已达上限）\n"];
+    if (scan.treeLines >= kTreeLineLimit) [log appendString:@"… (tree output limit reached)\n"];
 
-    [log appendFormat:@"\n── 遍历统计 ──\n"
-                       @"访问条目 %lu，进入目录 %lu，opendir 失败 %lu，"
-                       @"因深度上限未下钻 %lu\n用时 %.2fs%@%@\n",
+    [log appendFormat:@"\n── Traversal stats ──\n"
+                       @"Entries visited %lu, folders entered %lu, opendir failures %lu, "
+                       @"skipped at depth limit %lu\nTook %.2fs%@%@\n",
      (unsigned long)scan.visited, (unsigned long)scan.dirs,
      (unsigned long)scan.openFailed, (unsigned long)scan.depthLimited,
      NSProcessInfo.processInfo.systemUptime - began,
-     scan.timedOut ? @"（超时中止，结果可能不完整）" : @"",
-     scan.budgetHit ? @"（条目预算用尽，结果可能不完整）" : @""];
+     scan.timedOut ? @" (timed out, results may be incomplete)" : @"",
+     scan.budgetHit ? @" (entry budget used up, results may be incomplete)" : @""];
 
     if (scan.exptish.count) {
-        [log appendFormat:@"\n── 名字带 expt 的条目（%lu 个，最多列 40）──\n",
+        [log appendFormat:@"\n── Entries with expt in the name (%lu, up to 40 shown) ──\n",
          (unsigned long)scan.exptish.count];
         NSUInteger shown = 0;
         for (NSString *path in scan.exptish) {
@@ -958,19 +1077,19 @@ NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString 
     }
 
     NSArray<NSString *> *result = [scan.exptDirs sortedArrayUsingSelector:@selector(compare:)];
-    WCSandboxLog(@"扫描完成：条目 %lu，目录 %lu，opendir 失败 %lu，mmexpt %lu%@%@",
+    WCSandboxLog(NSLocalizedString(@"Scan done: %lu entries, %lu folders, %lu opendir failures, %lu mmexpt%@%@", nil),
                  (unsigned long)scan.visited, (unsigned long)scan.dirs,
                  (unsigned long)scan.openFailed, (unsigned long)result.count,
-                 scan.timedOut ? @"（超时）" : @"", scan.budgetHit ? @"（预算用尽）" : @"");
+                 scan.timedOut ? NSLocalizedString(@" (timed out)", nil) : @"", scan.budgetHit ? NSLocalizedString(@" (budget used up)", nil) : @"");
     if (!result.count && scan.exptish.count) {
         NSArray *sample = [scan.exptish subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)5, scan.exptish.count))];
-        WCSandboxLog(@"名字带 expt 的条目示例：%@", [sample componentsJoinedByString:@" | "]);
+        WCSandboxLog(NSLocalizedString(@"Sample entries with expt in the name: %@", nil), [sample componentsJoinedByString:@" | "]);
     }
     if (result.count) {
-        [log appendFormat:@"\n── 命中 mmexpt（%lu 个）──\n", (unsigned long)result.count];
+        [log appendFormat:@"\n── mmexpt found (%lu) ──\n", (unsigned long)result.count];
         for (NSString *path in result) [log appendFormat:@"  %@\n", path];
     } else {
-        [log appendString:@"\n整棵容器树里没有名为 mmexpt 的目录。\n"];
+        [log appendString:@"\nNo folder named mmexpt anywhere in the container tree.\n"];
     }
 
     WCReleaseAccess(token);
@@ -978,3 +1097,72 @@ NSArray<NSString *> *WCExptDirectoriesInContainer(NSString *container, NSString 
     return result;
 }
 
+
+
+#pragma mark - 无头自检（WC_TEST=1）
+
+// 给设备上的验证用：启动 1.5s 后自己找微信容器、申请扩展、定位 mmexpt，把结果写进
+// Documents/wclab-test.txt 并打到 NSLog。正常使用不会触发。
+static void WCTestEmit(NSMutableString *report, NSString *format, ...) NS_FORMAT_FUNCTION(2, 3);
+static void WCTestEmit(NSMutableString *report, NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    [report appendFormat:@"%@\n", line];
+    NSLog(@"[wctest] %@", line);
+}
+
+__attribute__((constructor)) static void WCTestBoot(void) {
+    const char *flag = getenv("WC_TEST");
+    if (!flag || !*flag) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSMutableString *report = [NSMutableString string];
+#define emit(...) WCTestEmit(report, __VA_ARGS__)
+        emit(@"bundle=%@ version=%@", NSBundle.mainBundle.bundleIdentifier, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]);
+        emit(@"groups=%@", WCEntitledAppGroups() ?: @[]);
+        emit(@"hotd0g diagnostics:\n%@", WCHotd0gDiagnostics());
+
+        NSArray<WCWeChatApp *> *apps = WCWeChatApps();
+        emit(@"wechat apps=%lu", (unsigned long)apps.count);
+        for (WCWeChatApp *app in apps) emit(@"  %@ → %@", app.bundleID, app.containerPath);
+
+        WCWeChatApp *first = apps.firstObject;
+        if (first) {
+            NSString *container = first.containerPath;
+            emit(@"target container=%@", container);
+            NSString *method = nil;
+            int64_t handle = WCGrantAccess(container, &method);
+            emit(@"grant=%@ handle=%lld method=%@", handle >= 0 ? @"ok" : @"FAILED", (long long)handle, method ?: @"-");
+            if (handle >= 0) {
+                emit(@"container listing=%@", [[NSFileManager defaultManager] contentsOfDirectoryAtPath:container error:NULL]);
+                // 真正能写吗：在 mmexpt 里开一个已有缓存文件的 O_RDWR（不写一个字节）。
+                NSArray *dirs = WCExptDirectoriesInContainer(container, NULL);
+                emit(@"mmexpt dirs=%lu", (unsigned long)dirs.count);
+                for (NSString *dir in dirs) {
+                    emit(@"  %@ → %@", dir.lastPathComponent,
+                         [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL]);
+                    for (NSString *name in @[@"exptappkey.cache", @"exptappitem.cache"]) {
+                        NSString *file = [dir stringByAppendingPathComponent:name];
+                        errno = 0;
+                        int fd = open(file.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
+                        emit(@"    %@ O_RDWR=%d errno=%d", name, fd, fd >= 0 ? 0 : errno);
+                        if (fd >= 0) close(fd);
+                    }
+                    break;
+                }
+                WCReleaseAccess(handle);
+            } else {
+                WCSetAppGroupOverride(nil);
+                NSString *diag = nil;
+                NSArray *dirs = WCExptDirectoriesInContainer(container, &diag);
+                emit(@"direct scan returned %lu dirs; diag head:\n%@", (unsigned long)dirs.count,
+                     [diag substringToIndex:MIN((NSUInteger)1200, diag.length)]);
+            }
+        }
+        NSString *out = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/wclab-test.txt"];
+        [[report dataUsingEncoding:NSUTF8StringEncoding] writeToFile:out atomically:YES];
+        NSLog(@"[wctest] report → %@", out);
+    });
+}

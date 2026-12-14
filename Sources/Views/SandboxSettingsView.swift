@@ -14,15 +14,31 @@ struct SandboxSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("状态", value: store.sandboxStatusText)
-                LabeledContent("使用中", value: store.appGroupName)
-                LabeledContent("微信容器") {
-                    Text(store.containerPath.map { ($0 as NSString).lastPathComponent } ?? "未定位")
+                LabeledContent("Status", value: store.sandboxStatusText)
+                LabeledContent("App Group", value: store.appGroupName)
+                LabeledContent("Exploit", value: store.escaperMethodTitle)
+                LabeledContent("WeChat Container") {
+                    Text(store.containerPath.map { ($0 as NSString).lastPathComponent } ?? String(localized: "Not Found"))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             } header: {
-                Text("当前")
+                Text("Current")
+            }
+
+            Section {
+                Picker("Exploit", selection: Binding(
+                    get: { store.escaperMethod },
+                    set: { store.applyEscaperMethod($0) }
+                )) {
+                    Text("hotd0g").tag(Int(WCEscaperMethod.hotd0g.rawValue))
+                    Text("worse_query").tag(Int(WCEscaperMethod.worseQuery.rawValue))
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Exploit")
+            } footer: {
+                Text("hotd0g needs no App Group and reaches the WeChat container and Media; it is the default. worse_query goes through an App Group container query and is fixed from iOS 27.3 beta 2. The other one is still tried as a fallback.")
             }
 
             Section {
@@ -37,7 +53,7 @@ struct SandboxSettingsView: View {
                                     .foregroundStyle(Color(uiColor: .label))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text(containerExists(group) ? "容器可用" : "容器不存在")
+                                Text(containerExists(group) ? String(localized: "Container available") : String(localized: "No container"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -52,9 +68,9 @@ struct SandboxSettingsView: View {
                     .buttonStyle(.plain)
                 }
             } header: {
-                Text("候选")
+                Text("Candidates")
             } footer: {
-                Text("按顺序包含：手动指定、本次成功过的、签名里的。点一项即切换并重新检测。")
+                Text("In order: set manually, worked this session, from the signature. Tap one to switch and check again.")
             }
 
             Section {
@@ -63,29 +79,29 @@ struct SandboxSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
-                Button("应用并重新检测") {
+                Button("Apply and Check Again") {
                     store.applyAppGroup(customGroup.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
                 .disabled(customGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("清除手动指定", role: .destructive) {
+                Button("Clear Manual Group", role: .destructive) {
                     customGroup = ""
                     store.applyAppGroup(nil)
                 }
                 .disabled(store.appGroupOverride == nil)
             } header: {
-                Text("手动指定")
+                Text("Set Manually")
             } footer: {
-                Text("签名工具改写或补签 Group 时，把证书里实际生效的 Group 填到这里。")
+                Text("If your signing tool rewrites or adds the group, enter the group that is actually in effect in the certificate.")
             }
 
             Section {
-                Button(isRunning ? "正在自检…" : "运行沙盒自检") { runDiagnostics() }
+                Button(isRunning ? String(localized: "Running Self-Check…") : String(localized: "Run Sandbox Self-Check")) { runDiagnostics() }
                     .disabled(isRunning)
                 if let diagnostics {
-                    NavigationLink("查看诊断文本") {
+                    NavigationLink("View Diagnostics") {
                         DiagnosticsTextView(text: diagnostics)
                     }
-                    Button(copied ? "已复制" : "复制诊断文本") {
+                    Button(copied ? String(localized: "Copied") : String(localized: "Copy Diagnostics")) {
                         UIPasteboard.general.string = diagnostics
                         copied = true
                         Task {
@@ -95,16 +111,16 @@ struct SandboxSettingsView: View {
                     }
                 }
             } header: {
-                Text("诊断")
+                Text("Diagnostics")
             } footer: {
-                Text("自检会分别对系统目录和微信容器申请一次扩展，输出每个 Group、每种 flag 的结果。")
+                Text("The self-check requests an extension for a system folder and for the WeChat container, and lists the result for each group and flag.")
             }
         }
-        .navigationTitle("App Group")
+        .navigationTitle("Sandbox")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("完成") { dismiss() }
+                Button("Done") { dismiss() }
             }
         }
         .onAppear {
@@ -140,7 +156,7 @@ struct DiagnosticsTextView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
-        .navigationTitle("诊断")
+        .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

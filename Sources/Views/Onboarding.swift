@@ -13,7 +13,7 @@ enum VersionInfo {
     /// 侧载 / 自签走 worse_query 的上限。
     static let sideloadMax = "iOS 27.3 beta 1"
     /// 关于页「兼容系统」那一行的概括。
-    static let summary = "巨魔 16.0+ · 侧载 ≤ 27.3b1"
+    static let summary = String(localized: "TrollStore 16.0+ · Sideload ≤ 27.3b1")
     /// 当前设备系统版本。
     static var current: String { UIDevice.current.systemVersion }
 }
@@ -31,18 +31,18 @@ struct InstallRoute: Identifiable {
 enum InstallGuide {
     static let routes: [InstallRoute] = [
         InstallRoute(
-            title: "巨魔安装",
+            title: String(localized: "TrollStore"),
             badge: ".tipa",
-            support: "iOS 16.0 及以上",
-            points: ["装得上巨魔即可，不受系统版本限制", "直接读写微信容器"],
-            note: "沙盒自检显示 direct: ok 即正常。"
+            support: String(localized: "iOS 16.0 and later"),
+            points: [String(localized: "Works on any iOS version TrollStore can be installed on"), String(localized: "Reads and writes the WeChat container directly")],
+            note: String(localized: "It works when the sandbox self-check shows direct: ok.")
         ),
         InstallRoute(
-            title: "侧载 / 自签",
+            title: String(localized: "Sideload / Self-Signed"),
             badge: ".ipa",
-            support: "iOS 27.3 beta 1 及以下",
-            points: ["iOS 26.x 需要 alt flags"],
-            note: "更高版本 worse_query 暂未适配，能否访问以沙盒自检为准。"
+            support: String(localized: "iOS 15.0 and later"),
+            points: [String(localized: "hotd0g needs no App Group and reaches the WeChat container"), String(localized: "worse_query stays available as a fallback")],
+            note: String(localized: "hotd0g bootstraps through iCloud Drive, so keep iCloud Drive available on the device. worse_query was fixed from iOS 27.3 beta 2.")
         ),
     ]
 }
@@ -93,51 +93,75 @@ struct InstallRouteCard: View {
     }
 }
 
-/// 首次启动的引导页：按安装方式说明哪些系统支持、哪些不支持。
+/// 首次启动的引导页，版式与 GestaltX 的 WelcomeView 一致：
+/// List 分区（欢迎 / 兼容性 / 通道 / 免责声明）+ 底部「我知道了」按钮。
 struct OnboardingView: View {
     var onContinue: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    header
-                    ForEach(InstallGuide.routes) { InstallRouteCard(route: $0) }
-                    Text("当前设备：iOS \(VersionInfo.current)")
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        BrandMark(size: 52)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(localized: "Welcome to WCLab")).font(.title3.bold())
+                            Text(String(localized: "WeChat Lab")).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+
+                Section(String(localized: "Compatibility")) {
+                    ForEach(InstallGuide.routes) { route in
+                        LabeledContent {
+                            Text(route.support).multilineTextAlignment(.trailing)
+                        } label: {
+                            Text(route.title)
+                        }
+                    }
+                    LabeledContent("iOS", value: "\(VersionInfo.current)")
+                    Text(String(localized: "System access and available features vary by OS version, device and signing."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 2)
                 }
-                .padding(20)
-            }
 
-            Button(action: onContinue) {
-                Text("开始使用")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-            }
-            .buttonStyle(.borderedProminent)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
-        }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-    }
+                Section {
+                    LabeledContent("hotd0g", value: String(localized: "Default"))
+                    Text(String(localized: "hotd0g asks siriactionsd to resolve a forged File Provider bookmark. It needs no App Group, so it also works when sideloading."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(String(localized: "worse_query (App Group container query) can be selected in About ▸ Sandbox, and is still tried as a fallback."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text(String(localized: "Exploit"))
+                }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                BrandMark(size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("安装与兼容")
-                        .font(.title2.weight(.bold))
-                    Text("先确认你的系统是否受支持")
-                        .font(.subheadline)
+                Section(String(localized: "Disclaimer")) {
+                    Text(String(localized: "Changes are written to WeChat's own experiment cache. Quit WeChat completely before writing, and back up before you start."))
+                    Text(String(localized: "Locking the cache stops WeChat from writing its experiment table back. Unlock it once the feature works, so WeChat can sync normally again."))
+                    Text(String(localized: "Some experiments can change WeChat's behaviour or cause instability. Revert the switch if anything goes wrong."))
+                    Text(String(localized: "Use only devices and accounts you own or are authorized to manage. You are responsible for the changes you choose to apply."))
+                    Text(String(localized: "This software is provided without warranty. Read the included license before use."))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
+            .navigationTitle(String(localized: "Welcome"))
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                Button(action: onContinue) {
+                    Text(String(localized: "I Understand, Continue"))
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .padding()
+                .background(.regularMaterial)
+            }
         }
-        .padding(.top, 8)
+        .interactiveDismissDisabled()
     }
 }
